@@ -1,0 +1,100 @@
+{
+ "state": "idle",
+ "errors": [],
+ "panelClass": "drain-panel drain-idle",
+ "title": "收尾状态：尚未开始",
+ "badge": "",
+ "detail": "点“停止”或试跑时长结束后：发端停发 → 出口仍按设定带宽转发，排空限时 5 秒（已出队待发包计入）→ 留 1 秒接收在途报文与回告；结果出来前不能开下一轮。",
+ "barWidth": "0%",
+ "pill": "空闲",
+ "startDisabled": false,
+ "stopDisabled": true,
+ "historyRows": 2,
+ "drainCells": [
+  "⏱ 未发 167",
+  "✅ 已排空"
+ ],
+ "verdictTitle": null
+}
+
+== jsdom state=idle: PASS
+{
+ "state": "forwarding",
+ "errors": [],
+ "panelClass": "drain-panel drain-running",
+ "title": "收尾中①：出口仍按设定带宽排空转发",
+ "badge": "限时剩余 3.2s / 5s",
+ "detail": "发端已停发；已出队待发的包也计入 5 秒排空预算。当前：队列待发 40 包 · 已出队待发 1 包 · 累计已转发 120。到期仍有包未发将停止转发并单列未发包数。",
+ "barWidth": "36%",
+ "pill": "收尾排空中… · 20261204-090000-99",
+ "startDisabled": true,
+ "stopDisabled": false,
+ "historyRows": 2,
+ "drainCells": [
+  "⏱ 未发 167",
+  "✅ 已排空"
+ ],
+ "verdictTitle": null
+}
+
+== jsdom state=forwarding: PASS
+{
+ "state": "receiving",
+ "errors": [],
+ "panelClass": "drain-panel drain-running drain-receiving",
+ "title": "收尾中②：等待在途报文与回告落地",
+ "badge": "接收窗口剩余 0.6s",
+ "detail": "转发阶段已结束（排空结局：限时内排空）。正在给在途数据报和回告留出接收时间并计入本轮：当前实收 120 包（CE 100）· 发端实收回告 118 条。结果生成前不能开下一轮。",
+ "barWidth": "40%",
+ "pill": "收尾排空中… · 20261204-090000-99",
+ "startDisabled": true,
+ "stopDisabled": false,
+ "historyRows": 2,
+ "drainCells": [
+  "⏱ 未发 167",
+  "✅ 已排空"
+ ],
+ "verdictTitle": null
+}
+
+== jsdom state=receiving: PASS
+{
+ "state": "final-timeout",
+ "errors": [],
+ "panelClass": "drain-panel drain-timeout",
+ "title": "收尾超时：未排空，本轮不能判定验证通过",
+ "badge": "⏱ 未发 167 包",
+ "detail": "排空限时 5s 到期仍有包未发，出口已停止转发并单列未发包数：队列剩余 166 · 已出队中止 1（合计 167）；队满尾丢 0 个照旧统计。转发后 1s 接收窗口内实收 120 包、回告 118 条。",
+ "barWidth": "100%",
+ "pill": "已完成 · 20261204-090000-99",
+ "startDisabled": false,
+ "stopDisabled": true,
+ "historyRows": 2,
+ "drainCells": [
+  "⏱ 未发 167",
+  "✅ 已排空"
+ ],
+ "verdictTitle": "❌ 收尾超时未排空：167 包未发，本轮结果不完整"
+}
+
+== jsdom state=final-timeout: PASS
+{
+ "state": "final-drained",
+ "errors": [],
+ "panelClass": "drain-panel drain-ok",
+ "title": "收尾完成：已排空，本轮账目闭合",
+ "badge": "✅ 已排空",
+ "detail": "5 秒排空限时内全部转发完毕（转发用时 0.3s，含已出队待发包；队列剩余 0 · 出队中止 0），随后 1s 在途接收窗口已计入：实收 120 包、回告实收 118。",
+ "barWidth": "100%",
+ "pill": "已完成 · 20261204-090000-99",
+ "startDisabled": false,
+ "stopDisabled": true,
+ "historyRows": 2,
+ "drainCells": [
+  "⏱ 未发 167",
+  "✅ 已排空"
+ ],
+ "verdictTitle": "✅ 验证通过：ECN 标记端到端到达，发端已按回告降速"
+}
+
+== jsdom state=final-drained: PASS

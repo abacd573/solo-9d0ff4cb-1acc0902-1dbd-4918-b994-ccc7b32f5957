@@ -66,6 +66,16 @@ def main() -> int:
     assert f["fb_received"] > 0, "HTTP 一轮中回告应畅通"
     assert f["reductions"] >= 1, "应发生降速"
 
+    # 收尾核对：HTTP 轮也必须干净排空、未发包为 0、账目闭合
+    assert f.get("drained") is True, f"收尾未排空: {f.get('drain')}"
+    assert f.get("unsent_packets") == 0, f"存在未发包: {f.get('unsent_packets')}"
+    qq = f["queue"]
+    gap = qq["arrivals"] - qq["dropped"] - qq["forwarded"] - qq["qlen"]
+    assert gap == 0, f"收尾账目缺口 {gap}: {qq}"
+    assert final_run["verdict"]["level"] != "error", "正常排空的畅通轮不应是错误结论"
+    print(f"[PASS] 收尾排空核对: outcome={f['drain']['outcome']} "
+          f"forward_elapsed={f['drain']['forward_elapsed_s']}s unsent=0 账目 gap=0")
+
     r = client.get(f"/api/runs/{run_id}")
     assert r.status_code == 200 and r.get_json()["run"]["run_id"] == run_id
     print("[PASS] GET /api/runs/<id> 可查详情")

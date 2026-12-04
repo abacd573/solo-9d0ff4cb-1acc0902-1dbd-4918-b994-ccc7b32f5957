@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
 """ECN UDP 出口试跑 —— 无头自测。
 
-用真实的 TestRunner（真实 UDP 套接字 + 真实 ECN 位 + 真实队列线程）跑四组：
+用真实的 TestRunner（真实 UDP 套接字 + 真实 ECN 位 + 真实队列线程）跑五组：
 
   A. congested-open  拥塞样例、回告畅通：断言 CE 到达接收端、回告持续、发端降速
   B. blocked          同一拥塞负载、屏蔽回告：断言发端 0 回告、0 降速、速率维持、持续丢包
   C. ecn-off          拥塞负载但关闭 ECN：断言 0 标记、0 CE、仍有尾丢
   D. light            轻载：断言无标记无丢包、报文正常到达
+  E. drain-timeout    短时长+大积压+宽队列：5s 排空限时到期仍有包未发，
+                      断言 drained=False、未发包数单列且账目闭合、结论不得为“验证通过”
+
+每组（A-D）还额外断言收尾干净排空、``arrivals = dropped + forwarded + qlen`` 闭合
+（旧实现会在 shutdown 时杀掉已出队节拍中的最后一包，产生 1 包账目缺口）。
 
 结果打印到 stdout，并写入 JSON 报告（默认 reports/selftest-result.json）。
 任一断言失败则进程退出码非 0。
@@ -58,7 +63,8 @@ def profile_params(profile_id: str) -> dict:
 
 
 def run_scenario(report: Report, sid: str, title: str, params: dict,
-                 expect: dict, timeout: float = 60.0) -> dict:
+                 expect: dict, timeout: float = 60.0,
+                 drain_expect: str = "drained") -> dict:
     print(f"\n=== 场景 {sid}: {title} ===")
     print(f"    参数: {json.dumps(params, ensure_ascii=False)}")
     runner = TestRunner(data_dir=str(ROOT / "reports" / "runs-selftest"))
@@ -75,6 +81,7 @@ def run_scenario(report: Report, sid: str, title: str, params: dict,
 
     f = run.final or {}
     q = f.get("queue") or {}
+    drain = f.get("drain") or {}
     c = {k: f.get(k) for k in (
         "sent", "recv", "recv_ce", "fb_sent", "fb_blocked", "fb_received",
         "fb_ce", "reductions", "recoveries", "tail_send_pps", "avg_send_pps",
@@ -84,12 +91,19 @@ def run_scenario(report: Report, sid: str, title: str, params: dict,
     c["drops"] = q.get("dropped", 0)
     c["qmax"] = q.get("max_depth", 0)
     c["qlen_end"] = q.get("qlen", 0)
+    c["drained"] = bool(f.get("drained"))
+    c["unsent"] = int(f.get("unsent_packets") or 0)
+    c["drain_outcome"] = drain.get("outcome")
+    c["abandoned"] = int(drain.get("abandoned") or 0)
 
     print(f"    结果({elapsed:.1f}s, status={run.status}): "
           f"标记={c['marks']} 丢包={c['drops']} 收包={c['recv']} CE={c['recv_ce']} "
           f"回告实收={c['fb_received']}(CE {c['fb_ce']}, 发 {c['fb_sent']}, 屏蔽 {c['fb_blocked']}) "
           f"速率 {c['initial_pps']}->{c['tail_send_pps']} pps "
           f"降幅={c['slowdown_ratio']} 降速次数={c['reductions']}")
+    print(f"    收尾: drained={c['drained']} outcome={c['drain_outcome']} "
+          f"unsent={c['unsent']}(qlen={c['qlen_end']}+abandoned={c['abandoned']}) "
+          f"forwarded={q.get('forwarded', 0)}")
 
     passed = True
     for check_name, (ok, detail) in expect(run, f, q, c).items():
@@ -101,10 +115,44 @@ def run_scenario(report: Report, sid: str, title: str, params: dict,
     report.check(sid, "status-done", run.status == "done", f"status={run.status}")
     passed = passed and run.status == "done"
 
+    # 收尾账目核对：
+    #   arrivals = dropped + forwarded + qlen_end + abandoned
+    bookkeeping_gap = (
+        q.get("arrivals", 0) - q.get("dropped", 0) - q.get("forwarded", 0)
+        - q.get("qlen", 0) - c["abandoned"]
+    )
+    if drain_expect == "drained":
+        ok_drain = c["drained"] and c["unsent"] == 0 and c["qlen_end"] == 0
+        passed = report.check(
+            sid, "收尾干净排空", ok_drain,
+            f"drained={c['drained']} unsent={c['unsent']} qlen_end={c['qlen_end']} "
+            f"outcome={c['drain_outcome']}"
+        ) and passed
+        passed = report.check(
+            sid, "收尾账目闭合(无出队漏发)", bookkeeping_gap == 0,
+            f"arrivals-dropped-forwarded-qlen-abandoned={bookkeeping_gap}（必须为 0）"
+        ) and passed
+    else:
+        ok_timeout = (
+            not c["drained"] and c["drain_outcome"] == "timeout" and c["unsent"] >= 50
+            and bookkeeping_gap == 0
+        )
+        passed = report.check(
+            sid, "收尾超时且单列未发包", ok_timeout,
+            f"drained={c['drained']} outcome={c['drain_outcome']} unsent={c['unsent']} "
+            f"bookkeeping_gap={bookkeeping_gap}（期望 unsent≥50 且账目闭合）"
+        ) and passed
+        verdict_ok = bool(run.verdict) and run.verdict.get("level") != "ok"
+        passed = report.check(
+            sid, "超时结论不得为验证通过", verdict_ok,
+            f"verdict level={run.verdict.get('level') if run.verdict else None}, "
+            f"title={run.verdict.get('title') if run.verdict else None}"
+        ) and passed
+
     item = {
         "id": sid, "title": title, "params": params, "status": run.status,
         "elapsed_s": round(elapsed, 2), "metrics": c, "verdict": run.verdict,
-        "passed": passed,
+        "drain": drain, "passed": passed,
     }
     report.scenario(item)
     return item
@@ -168,6 +216,25 @@ def expectations_light(run, f, q, c):
     }
 
 
+def expectations_drain_timeout(run, f, q, c):
+    # 这组参数在发送阶段足以形成完整 ECN 闭环（旧代码下结论会是“验证通过”），
+    # 但 4s 内积压约 800+ 包、1Mbps 出口 5s 只能排空约 600 包，
+    # 因此新收尾逻辑必须在 5s 限时到期时停止转发并把剩余包单列为未发。
+    return {
+        "发送阶段确实产生过大量 CE（证明不是负载本身无标记）": (
+            c["marks"] >= 200, f"marks={c['marks']}（期望 ≥200）"),
+        "发送阶段发端确实降速（旧逻辑会据此误判通过）": (
+            c["reductions"] >= 3 and c["slowdown_ratio"] >= 0.3,
+            f"reductions={c['reductions']}, slowdown={c['slowdown_ratio']:.3f}"),
+        "最终仍有队列积压（超时前提成立）": (
+            c["qlen_end"] > 0 or c["unsent"] > 0,
+            f"qlen_end={c['qlen_end']}, unsent={c['unsent']}"),
+        "落盘/结果带 5s 排空限时参数": (
+            (f.get("drain_limit_s") or 0) == 5.0 and (f.get("receive_grace_s") or 0) == 1.0,
+            f"drain_limit_s={f.get('drain_limit_s')}, grace={f.get('receive_grace_s')}"),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="ECN UDP trial headless self-test")
     parser.add_argument("--json", default=str(ROOT / "reports" / "selftest-result.json"),
@@ -188,17 +255,20 @@ def main() -> int:
     blocked_p = profile_params("blocked")
     noecn_p = profile_params("no_ecn")
     light_p = profile_params("light")
+    timeout_p = profile_params("drain_timeout")
     if args.quick:
         open_p["duration_s"] = 5
         blocked_p["duration_s"] = 5
         noecn_p["duration_s"] = 5
         light_p["duration_s"] = 4
+        timeout_p["duration_s"] = 3
     else:
         # 自测使用略短于页面默认的时长，仍完整覆盖“建队-标记-闭环降速/中断对照”
         open_p["duration_s"] = 8
         blocked_p["duration_s"] = 8
         noecn_p["duration_s"] = 6
         light_p["duration_s"] = 5
+        # drain_timeout 保持样例原值（4s 发送 + 真实 5s 排空限时，不可缩短）
 
     run_scenario(report, "A-open", "拥塞负载 + 回告畅通（ECN 闭环应降速）",
                 open_p, expectations_open)
@@ -208,6 +278,8 @@ def main() -> int:
                  noecn_p, expectations_no_ecn)
     run_scenario(report, "D-light", "轻载对照（不触标记线）",
                  light_p, expectations_light)
+    run_scenario(report, "E-drain-timeout", "大积压 + 5s 排空限时超时（必须标未排空且不判通过）",
+                 timeout_p, expectations_drain_timeout, drain_expect="timeout")
 
     total = len(report.checks)
     passed = sum(1 for ch in report.checks if ch["pass"])

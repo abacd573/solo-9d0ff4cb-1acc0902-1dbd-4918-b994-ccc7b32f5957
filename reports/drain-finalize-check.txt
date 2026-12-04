@@ -1,0 +1,55 @@
+run 20261204-094037-02 drain deadline 5s reached with unsent backlog: queued=161 pending=1 abandoned=0 -> stop forwarding
+========================================================================
+试跑收尾专项核对：正常排空（停止） + 5s 超时未排空 + 下一轮开锁
+时间: 2026-12-04T09:40:35
+常量: DRAIN_LIMIT_S=5.0, RECEIVE_GRACE_S=1.0
+========================================================================
+
+=== case-stop-drain: 积压中调用 /api 等价的 request_stop() ===
+    [PASS] 停止前已形成队列积压(qlen>=50) — qlen=55
+    [PASS] request_stop 立即返回 stopping — status=stopping
+    [PASS] 收尾中开启新一轮被拒绝(409 语义) — 已有试跑正在进行，请等待结束或先停止
+    … status=stopping drain.phase=idle
+    终态 status=stopped drained=True unsent=0 summary=标记 57 / 丢包 0 / 回告实收 91（CE 57）/ 末段速率 300pps（初值 300）/ 降速 0 次 / 收尾已排空（转发用时 0.60s + 接收窗口 1s，未发 0）
+    观测到收尾快照: stopping 轮询 18 次, phases=['done', 'forwarding', 'idle', 'receiving']
+    [PASS] 终态为 stopped(用户提前停止) — status=stopped
+    [PASS] 网页可观测 stopping 状态 — stopping 快照数=18
+    [PASS] 观测到 receiving 接收窗口阶段 — receiving 快照数=11
+    [PASS] 正常排空 drained=True — drain={'phase': 'done', 'outcome': 'drained', 'drained': True, 'limit_s': 5.0, 'grace_s': 1.0, 'forward_elapsed_s': 0.6, 'remaining_s': 0.0, 'grace_remaining_s': 0.0, 'queued': 0, 'pending': 0, 'abandoned': 0, 'unsent_packets': 0, 'halted': False}
+    [PASS] 未发包数为 0 — unsent=0
+    [PASS] 账目闭合 arrivals=dropped+forwarded+qlen — residual=0, queue={'capacity': 100, 'mark_threshold': 20, 'qlen': 0, 'max_depth': 55, 'arrivals': 91, 'dropped': 0, 'marked': 57, 'ect_arrivals': 91, 'non_ect_arrivals': 0, 'forwarded': 91, 'ce_forwarded': 57, 'remaining': 0}
+    [PASS] 接收数=转发数(无在途丢失) — recv=91 forwarded=91
+
+=== case-timeout: 大积压自然结束，5s 排空限时到期 ===
+    … status=running drain.phase=idle
+    … status=stopping drain.phase=forwarding
+    终态 status=done drained=False unsent=162 outcome=timeout
+    收尾观测: forwarding 样本 50 个, remaining 范围 0.09..5.0, 排队峰值观测 762, receiving 样本 12 个
+    结论: level=error title=收尾超时未排空：162 包未发，本轮结果不完整
+    [PASS] 终态为 done(时长自然结束) — status=done
+    [PASS] 轮询观测到 stopping 收尾状态 — saw_stopping=True
+    [PASS] 观测到 forwarding 倒计时(≥10 个采样) — forwarding 样本数=50
+    [PASS] 倒计时从 ~5s 走到 ~0s — remaining min/max=0.09/5.0
+    [PASS] 观测到 receiving 接收窗口阶段 — receiving 样本数=12
+    [PASS] drained=False 且 outcome=timeout — drained=False outcome=timeout
+    [PASS] 排空限时确为 5s / 接收窗口 1s — limit=5.0 grace=1.0
+    [PASS] 未发包数单列且 ≥50 — unsent=162
+    [PASS] 未发账目恒等: arrivals-dropped-forwarded == unsent — left=162 unsent=162 (qlen=161+abandoned=1)
+    [PASS] unsent = 队列剩余 + 出队中止 — unsent=162 qlen=161 abandoned=1
+    [PASS] 超时结论不是“验证通过”(level!=ok) — level=error title=收尾超时未排空：162 包未发，本轮结果不完整
+    [PASS] 落盘 JSON 同样标明未排空且非通过 — 20261204-094037-02.json: drained=False outcome=timeout verdict=error
+    [PASS] 历史摘要携带 drain 标记 — history=2 条, 命中=True
+
+=== case-next-round: 超时轮结束后开启新一轮轻载 ===
+    [PASS] 终态后新一轮启动 201 语义 — run_id=20261204-094047-03 status=running
+    … status=running drain.phase=idle
+    … status=stopping drain.phase=forwarding
+    [PASS] 新一轮正常完成 — status=done
+    [PASS] 新一轮干净排空 — drained=True unsent=0
+    [PASS] 新一轮账目闭合 — residual=0
+
+========================================================================
+收尾专项断言 27/27 通过；用例 3/3 通过
+结论: 全部通过 ✅
+JSON 报告: /workspace/reports/drain-finalize-result.json
+========================================================================

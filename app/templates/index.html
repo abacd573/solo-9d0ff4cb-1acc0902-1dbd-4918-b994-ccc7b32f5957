@@ -97,11 +97,24 @@
       <span class="progress-wrap"><span class="progress-bar" id="progressBar"></span></span>
     </div>
 
+    <div class="drain-panel drain-idle" id="drainPanel" aria-live="polite">
+      <div class="drain-head">
+        <span class="drain-title" id="drainTitle">收尾状态：尚未开始</span>
+        <span class="drain-badge" id="drainBadge"></span>
+      </div>
+      <div class="drain-bar-wrap"><span class="drain-bar" id="drainBar"></span></div>
+      <div class="drain-detail" id="drainDetail">
+        点“停止”或试跑时长结束后：发端停发 → 出口仍按设定带宽转发，排空限时 5 秒
+        （已出队待发包计入）→ 留 1 秒接收在途报文与回告；结果出来前不能开下一轮。
+      </div>
+    </div>
+
     <p class="note">
       队列策略：队列长度 ≥ 标记线时，<b>仅</b>把 ECT 包的 ECN 位改写为 CE；
       队列长度 ≥ 容量时，新到包直接尾丢。发端只按本轮实收的 CE 回告降速，
-      收不到回告则速率不变。建议流程：先跑“拥塞样例·回告畅通”，
-      再勾选“屏蔽回告”点“同负载重跑”做对照。
+      收不到回告则速率不变。试跑收尾有 <b>5 秒排空限时</b>：到期仍有包未发会停止转发、
+      单列未发包数，且该轮<b>不得判为验证通过</b>；转发后另留 1 秒接收在途报文与回告。
+      建议流程：先跑“拥塞样例·回告畅通”，再勾选“屏蔽回告”点“同负载重跑”做对照。
     </p>
   </section>
 
@@ -222,13 +235,13 @@
         <table class="history-table">
           <thead>
             <tr>
-              <th>时间</th><th>负载</th><th>ECN</th><th>屏蔽回告</th><th>状态</th>
+              <th>时间</th><th>负载</th><th>ECN</th><th>屏蔽回告</th><th>状态</th><th>收尾排空</th>
               <th class="num">标记</th><th class="num">丢包</th><th class="num">回告</th>
               <th class="num">初→末速率 pps</th><th>结论</th><th></th>
             </tr>
           </thead>
           <tbody id="historyBody">
-            <tr><td colspan="11" class="empty-row">暂无记录，点击“开始试跑”生成第一轮结果。</td></tr>
+            <tr><td colspan="12" class="empty-row">暂无记录，点击“开始试跑”生成第一轮结果。</td></tr>
           </tbody>
         </table>
       </div>
@@ -247,9 +260,18 @@
             “到标记线只标 ECT、满容量丢新包”，并按出口带宽对转发做节拍，使队列真实积压。</li>
           <li><b>降速语义：</b>发端控制环每 0.5s 统计本轮新增 CE 回告，有则乘性降速（默认 ×0.6）；
             回告被屏蔽时计数不增长，速率严格不变。连续无 CE 才允许缓慢恢复，恢复上限为初值。</li>
+          <li><b>收尾可核对：</b>点“停止”或时长结束后，发端停发、出口仍按设定带宽转发；
+            排空限时 <b>5 秒</b>且把“已出队待发”的包计入，超时即停止转发并单列<b>未发包数</b>
+            （队列剩余 + 出队中止，账目恒等闭合），队满尾丢照旧统计；转发结束后另留
+            <b>1 秒</b>接收在途报文与回告。左侧“收尾状态”面板实时显示阶段/倒计时/待发数，
+            结果出来前开始按钮保持禁用、后端对新一轮返回 409；排空状态同时写入结论横幅、
+            历史表“收尾排空”列与 <code>data/runs/&lt;run_id&gt;.json</code>，
+            <b>超时未排空一律不判验证通过</b>。</li>
           <li><b>对照实验：</b>页面勾选“屏蔽回告”后用同一负载重跑；或直接选
             “同负载 · 屏蔽回告”样例。命令行自测：<code>bash scripts/run_selftest.sh</code>
-            （单元测试 + 畅通/中断/关 ECN 三组真实试跑，报告写入 <code>reports/</code>）。</li>
+            （单元测试 + 畅通/中断/关 ECN/轻载/收尾超时五组真实试跑，报告写入 <code>reports/</code>）；
+            收尾专项核对：<code>python3 scripts/drain_check.py</code> 与
+            <code>python3 scripts/http_drain_check.py</code>。</li>
           <li><b>启动：</b><code>docker compose up --build</code> 后浏览器打开
             <a href="http://localhost:8000/">http://localhost:8000/</a>。
             UDP 9101/9102/9103 仅在容器内 loopback 使用，无需发布 UDP 端口。</li>

@@ -1,0 +1,38 @@
+[health] {'ok': True, 'service': 'ecn-udp-trial', 'version': '1.0.0'} @ http://127.0.0.1:8000
+
+[A-网页停止] 启动 30s 拥塞轮，积压到 qlen>=50 后 POST /api/runs/stop …
+    已启动 20261204-092954-01
+    [PASS] 停止接口 200 且立即 stopping — status=stopping
+    [PASS] 收尾中启动新一轮返回 409 — http=409 body={'error': '已有试跑正在进行，请等待结束或先停止'}
+    终态 stopped: 标记 62 / 丢包 0 / 回告实收 95（CE 62）/ 末段速率 304pps（初值 300）/ 降速 0 次 / 收尾已排空（转发用时 0.60s + 接收窗口 1s，未发 0）
+    收尾观测计数: {'stopping': 12, 'receiving': 8, 'forwarding': 4}
+    [PASS] 终态 stopped — stopped
+    [PASS] 轮询捕获 stopping 收尾进度 — {'stopping': 12, 'receiving': 8, 'forwarding': 4}
+    [PASS] 捕获 receiving 接收窗口 — {'stopping': 12, 'receiving': 8, 'forwarding': 4}
+    [PASS] 正常排空 drained=true — {'abandoned': 0, 'drained': True, 'forward_elapsed_s': 0.6, 'grace_remaining_s': 0.0, 'grace_s': 1.0, 'halted': False, 'limit_s': 5.0, 'outcome': 'drained', 'pending': 0, 'phase': 'done', 'queued': 0, 'remaining_s': 0.0, 'unsent_packets': 0}
+    [PASS] 未发包 0 — 0
+    [PASS] 账目闭合 gap=0 — gap=0 q={'arrivals': 95, 'capacity': 100, 'ce_forwarded': 62, 'dropped': 0, 'ect_arrivals': 95, 'forwarded': 95, 'mark_threshold': 20, 'marked': 62, 'max_depth': 57, 'non_ect_arrivals': 0, 'qlen': 0, 'remaining': 0}
+    [PASS] 结论横幅携带排空行 — 标记与回告存在，但降速不明显
+
+[B-排空超时] 启动大积压轮（4s 发送 + 真实 5s 排空限时）…
+    已启动 20261204-092957-02，轮询收尾倒计时 …
+    [PASS] 超时收尾中启动新一轮返回 409 — http=409
+    终态 done: 标记 1187 / 丢包 0 / 回告实收 1077（CE 1020）/ 末段速率 52pps（初值 1000）/ 降速 7 次 / 收尾超时未排空：167 包未发（队列剩余 166 + 出队中止 1），已停止转发
+    进度观测: forwarding=32 receiving=8 remaining=0.13..4.88
+    结论: [error] 收尾超时未排空：167 包未发，本轮结果不完整
+    [PASS] 捕获 stopping — stopping=True
+    [PASS] forwarding 倒计时采样 ≥10 — 32
+    [PASS] 倒计时覆盖 ~5s→~0 — (0.13, 4.88)
+    [PASS] 捕获 receiving 阶段 — 8
+    [PASS] drained=false / outcome=timeout — {'abandoned': 1, 'drained': False, 'forward_elapsed_s': 5.01, 'grace_remaining_s': 0.0, 'grace_s': 1.0, 'halted': True, 'limit_s': 5.0, 'outcome': 'timeout', 'pending': 0, 'phase': 'done', 'queued': 166, 'remaining_s': 0.0, 'unsent_packets': 167}
+    [PASS] 未发包数 ≥50 且账目闭合 — unsent=167 q={'arrivals': 1244, 'capacity': 5000, 'ce_forwarded': 1020, 'dropped': 0, 'ect_arrivals': 1244, 'forwarded': 1077, 'mark_threshold': 50, 'marked': 1187, 'max_depth': 856, 'non_ect_arrivals': 0, 'qlen': 166, 'remaining': 166}
+    [PASS] 结论不是验证通过 — level=error title=收尾超时未排空：167 包未发，本轮结果不完整
+    [PASS] GET /api/runs/<id> 200 且带 drain — http=200
+
+[C-下一轮] 结果已出，启动轻载新一轮 …
+    [PASS] 结果出来后新一轮启动 201 — http=201 body={'counters': {'fb_blocked': 0, 'fb_ce': 0, 'fb_received': 0, 'fb_sent': 0, 'recoveries': 0, 'recv': 0, 'recv_ce': 0, 'reductions': 0, 'sent': 0, 'sent_payload_bytes': 0, 'sent_wire_bytes': 0, 'thread_errors': 0, 'tos_dist': {'0': 0, '1': 0, '2': 0, '3': 0}}, 'drain': {'abandoned': 0, 'drained': False, 'forward_elapsed_s': 0.0, 'grace_remaining_s': 0.0, 'grace_s': 1.0, 'halted': False, 'limit_s': 5.0, 'outcome': None, 'pending': 0, 'phase': 'idle', 'queued': 0, 'remaining_s': 0.0, 'unsent_packets': 0}, 'elapsed_s': 0.0, 'error': None, 'errors': [], 'feedback_blocked': False, 'final': None, 'initial_pps': 40.0, 'latest': {}, 'params': {'block_feedback': False, 'control_interval_s': 0.5, 'decrease_factor': 0.6, 'duration_s': 2.0, 'ecn_enabled': True, 'egress_mbps': 2.0, 'mark_threshold': 20, 'packet_size': 512, 'queue_capacity': 100, 'rate_pps': 40, 'recovery_factor': 1.12}, 'queue': {'arrivals': 0, 'capacity': 100, 'ce_forwarded': 0, 'dropped': 0, 'ect_arrivals': 0, 'forwarded': 0, 'mark_threshold': 20, 'marked': 0, 'max_depth': 0, 'non_ect_arrivals': 0, 'qlen': 0, 'remaining': 0}, 'run_id': '20261204-093007-03', 'started_at': 1796376607.3381286, 'status': 'running', 'target_pps': 40.0, 'timeline': [], 'verdict': None, 'wire_run_id': 3140870313}
+    [PASS] 新一轮 done 且干净排空 — status=done drained=True
+    [PASS] 新一轮账目闭合 — gap=0
+    新一轮 20261204-093007-03: 标记 0 / 丢包 0 / 回告实收 80（CE 0）/ 末段速率 40pps（初值 40）/ 降速 0 次 / 收尾已排空（转发用时 0.30s + 接收窗口 1s，未发 0）
+
+真实 HTTP 收尾三场景（停止排空 / 超时不通过 / 下一轮开锁）全部通过 ✅

@@ -1,11 +1,11 @@
 {
-  "generated_at": "2026-12-04T06:58:00",
+  "generated_at": "2026-12-04T09:40:12",
   "python": "3.11.2",
   "platform": "Linux-6.8.0-147-generic-x86_64-with-glibc2.36",
-  "hostname": "160743955fe7",
+  "hostname": "2eb8e8cd3311",
   "all_passed": true,
-  "checks_total": 33,
-  "checks_passed": 33,
+  "checks_total": 49,
+  "checks_passed": 49,
   "scenarios": [
     {
       "id": "A-open",
@@ -24,37 +24,57 @@
         "recovery_factor": 1.12
       },
       "status": "done",
-      "elapsed_s": 8.71,
+      "elapsed_s": 9.47,
       "metrics": {
-        "sent": 439,
-        "recv": 418,
-        "recv_ce": 286,
-        "fb_sent": 418,
+        "sent": 452,
+        "recv": 431,
+        "recv_ce": 294,
+        "fb_sent": 431,
         "fb_blocked": 0,
-        "fb_received": 418,
-        "fb_ce": 286,
+        "fb_received": 431,
+        "fb_ce": 294,
         "reductions": 6,
         "recoveries": 4,
-        "tail_send_pps": 20.0,
-        "avg_send_pps": 54.9,
+        "tail_send_pps": 22.0,
+        "avg_send_pps": 56.5,
         "target_pps_final": 23.6,
         "initial_pps": 300.0,
-        "slowdown_ratio": 0.933,
+        "slowdown_ratio": 0.927,
         "thread_errors": 0,
-        "marks": 286,
+        "marks": 294,
         "drops": 21,
         "qmax": 100,
-        "qlen_end": 0
+        "qlen_end": 0,
+        "drained": true,
+        "unsent": 0,
+        "drain_outcome": "drained",
+        "abandoned": 0
       },
       "verdict": {
         "level": "ok",
         "title": "验证通过：ECN 标记端到端到达，发端已按回告降速",
         "lines": [
-          "出口标记 CE：286 个；队列尾丢：21 个；接收端实收 CE：286 个。",
-          "回告：接收端发出 418，发端实收 418（其中 CE 回告 286），被屏蔽 0。",
-          "发端速率：初值 300 pps → 末段约 20 pps（变化 93.3%），累计降速 6 次。",
+          "出口标记 CE：294 个；队列尾丢：21 个；接收端实收 CE：294 个。",
+          "回告：接收端发出 431，发端实收 431（其中 CE 回告 294），被屏蔽 0。",
+          "发端速率：初值 300 pps → 末段约 22 pps（变化 92.7%），累计降速 6 次。",
+          "收尾核对：发端停发后出口按 1 Mbps 继续转发，在 0.30s 内排空（限时 5s，含已出队待发包），随后 1s 在途接收窗口已计入本轮；未发包 0，账目闭合。",
           "出口在标记线处把 ECT 包改写为 CE，CE 随真实 UDP 报文到达接收端，接收端持续回告，发端仅凭本轮回告多次降速，闭环成立。"
         ]
+      },
+      "drain": {
+        "phase": "done",
+        "outcome": "drained",
+        "drained": true,
+        "limit_s": 5.0,
+        "grace_s": 1.0,
+        "forward_elapsed_s": 0.3,
+        "remaining_s": 0.0,
+        "grace_remaining_s": 0.0,
+        "queued": 0,
+        "pending": 0,
+        "abandoned": 0,
+        "unsent_packets": 0,
+        "halted": false
       },
       "passed": true
     },
@@ -75,37 +95,57 @@
         "recovery_factor": 1.12
       },
       "status": "done",
-      "elapsed_s": 10.0,
+      "elapsed_s": 10.35,
       "metrics": {
-        "sent": 2389,
-        "recv": 1053,
-        "recv_ce": 1019,
+        "sent": 2375,
+        "recv": 1046,
+        "recv_ce": 1012,
         "fb_sent": 0,
-        "fb_blocked": 1053,
+        "fb_blocked": 1046,
         "fb_received": 0,
         "fb_ce": 0,
         "reductions": 0,
         "recoveries": 0,
         "tail_send_pps": 299.8,
-        "avg_send_pps": 298.6,
+        "avg_send_pps": 296.9,
         "target_pps_final": 300.0,
         "initial_pps": 300.0,
         "slowdown_ratio": 0.001,
         "thread_errors": 0,
-        "marks": 1019,
-        "drops": 1336,
+        "marks": 1012,
+        "drops": 1329,
         "qmax": 100,
-        "qlen_end": 0
+        "qlen_end": 0,
+        "drained": true,
+        "unsent": 0,
+        "drain_outcome": "drained",
+        "abandoned": 0
       },
       "verdict": {
         "level": "warn",
         "title": "回告中断：标记无法驱动发端降速",
         "lines": [
-          "出口标记 CE：1019 个；队列尾丢：1336 个；接收端实收 CE：1019 个。",
-          "回告：接收端发出 0，发端实收 0（其中 CE 回告 0），被屏蔽 1053。",
+          "出口标记 CE：1012 个；队列尾丢：1329 个；接收端实收 CE：1012 个。",
+          "回告：接收端发出 0，发端实收 0（其中 CE 回告 0），被屏蔽 1046。",
           "发端速率：初值 300 pps → 末段约 300 pps（变化 0.1%），累计降速 0 次。",
+          "收尾核对：发端停发后出口按 1 Mbps 继续转发，在 1.04s 内排空（限时 5s，含已出队待发包），随后 1s 在途接收窗口已计入本轮；未发包 0，账目闭合。",
           "回告路径被屏蔽，发端本轮未收到任何回告，速率维持初值；这正是“屏蔽回告重跑”的对照结果——ECN 标记即使到达接收端，没有回告闭环也无法让发端降速。"
         ]
+      },
+      "drain": {
+        "phase": "done",
+        "outcome": "drained",
+        "drained": true,
+        "limit_s": 5.0,
+        "grace_s": 1.0,
+        "forward_elapsed_s": 1.04,
+        "remaining_s": 0.0,
+        "grace_remaining_s": 0.0,
+        "queued": 0,
+        "pending": 0,
+        "abandoned": 0,
+        "unsent_packets": 0,
+        "halted": false
       },
       "passed": true
     },
@@ -126,37 +166,57 @@
         "recovery_factor": 1.12
       },
       "status": "done",
-      "elapsed_s": 7.59,
+      "elapsed_s": 8.1,
       "metrics": {
-        "sent": 1578,
-        "recv": 731,
+        "sent": 1737,
+        "recv": 794,
         "recv_ce": 0,
-        "fb_sent": 731,
+        "fb_sent": 794,
         "fb_blocked": 0,
-        "fb_received": 731,
+        "fb_received": 794,
         "fb_ce": 0,
         "reductions": 0,
         "recoveries": 0,
         "tail_send_pps": 299.8,
-        "avg_send_pps": 263.0,
+        "avg_send_pps": 289.5,
         "target_pps_final": 300.0,
         "initial_pps": 300.0,
         "slowdown_ratio": 0.001,
         "thread_errors": 0,
         "marks": 0,
-        "drops": 847,
+        "drops": 943,
         "qmax": 100,
-        "qlen_end": 0
+        "qlen_end": 0,
+        "drained": true,
+        "unsent": 0,
+        "drain_outcome": "drained",
+        "abandoned": 0
       },
       "verdict": {
         "level": "info",
         "title": "ECN 关闭对照：出口不会给非 ECT 包打标",
         "lines": [
-          "出口标记 CE：0 个；队列尾丢：847 个；接收端实收 CE：0 个。",
-          "回告：接收端发出 731，发端实收 731（其中 CE 回告 0），被屏蔽 0。",
+          "出口标记 CE：0 个；队列尾丢：943 个；接收端实收 CE：0 个。",
+          "回告：接收端发出 794，发端实收 794（其中 CE 回告 0），被屏蔽 0。",
           "发端速率：初值 300 pps → 末段约 300 pps（变化 0.1%），累计降速 0 次。",
+          "收尾核对：发端停发后出口按 1 Mbps 继续转发，在 0.95s 内排空（限时 5s，含已出队待发包），随后 1s 在途接收窗口已计入本轮；未发包 0，账目闭合。",
           "发端未置 ECT，按队列策略即使越过标记线也不打 CE；队列满后出现尾丢，符合预期。"
         ]
+      },
+      "drain": {
+        "phase": "done",
+        "outcome": "drained",
+        "drained": true,
+        "limit_s": 5.0,
+        "grace_s": 1.0,
+        "forward_elapsed_s": 0.95,
+        "remaining_s": 0.0,
+        "grace_remaining_s": 0.0,
+        "queued": 0,
+        "pending": 0,
+        "abandoned": 0,
+        "unsent_packets": 0,
+        "halted": false
       },
       "passed": true
     },
@@ -177,19 +237,19 @@
         "recovery_factor": 1.12
       },
       "status": "done",
-      "elapsed_s": 5.64,
+      "elapsed_s": 6.8,
       "metrics": {
-        "sent": 200,
-        "recv": 200,
+        "sent": 187,
+        "recv": 187,
         "recv_ce": 0,
-        "fb_sent": 200,
+        "fb_sent": 187,
         "fb_blocked": 0,
-        "fb_received": 200,
+        "fb_received": 187,
         "fb_ce": 0,
         "reductions": 0,
         "recoveries": 0,
         "tail_send_pps": 40.0,
-        "avg_send_pps": 40.0,
+        "avg_send_pps": 37.4,
         "target_pps_final": 40.0,
         "initial_pps": 40.0,
         "slowdown_ratio": 0.0,
@@ -197,17 +257,108 @@
         "marks": 0,
         "drops": 0,
         "qmax": 2,
-        "qlen_end": 0
+        "qlen_end": 0,
+        "drained": true,
+        "unsent": 0,
+        "drain_outcome": "drained",
+        "abandoned": 0
       },
       "verdict": {
         "level": "info",
         "title": "本次负载未触发队列标记线",
         "lines": [
           "出口标记 CE：0 个；队列尾丢：0 个；接收端实收 CE：0 个。",
-          "回告：接收端发出 200，发端实收 200（其中 CE 回告 0），被屏蔽 0。",
+          "回告：接收端发出 187，发端实收 187（其中 CE 回告 0），被屏蔽 0。",
           "发端速率：初值 40 pps → 末段约 40 pps（变化 0.0%），累计降速 0 次。",
+          "收尾核对：发端停发后出口按 2 Mbps 继续转发，在 0.30s 内排空（限时 5s，含已出队待发包），随后 1s 在途接收窗口已计入本轮；未发包 0，账目闭合。",
           "队列峰值未达到标记线（或负载低于出口带宽）；请选用“拥塞样例”。"
         ]
+      },
+      "drain": {
+        "phase": "done",
+        "outcome": "drained",
+        "drained": true,
+        "limit_s": 5.0,
+        "grace_s": 1.0,
+        "forward_elapsed_s": 0.3,
+        "remaining_s": 0.0,
+        "grace_remaining_s": 0.0,
+        "queued": 0,
+        "pending": 0,
+        "abandoned": 0,
+        "unsent_packets": 0,
+        "halted": false
+      },
+      "passed": true
+    },
+    {
+      "id": "E-drain-timeout",
+      "title": "大积压 + 5s 排空限时超时（必须标未排空且不判通过）",
+      "params": {
+        "rate_pps": 1000,
+        "packet_size": 1000,
+        "duration_s": 4.0,
+        "egress_mbps": 1.0,
+        "queue_capacity": 5000,
+        "mark_threshold": 50,
+        "ecn_enabled": true,
+        "block_feedback": false,
+        "control_interval_s": 0.5,
+        "decrease_factor": 0.6,
+        "recovery_factor": 1.12
+      },
+      "status": "done",
+      "elapsed_s": 10.71,
+      "metrics": {
+        "sent": 1241,
+        "recv": 1003,
+        "recv_ce": 946,
+        "fb_sent": 1003,
+        "fb_blocked": 0,
+        "fb_received": 1003,
+        "fb_ce": 946,
+        "reductions": 7,
+        "recoveries": 0,
+        "tail_send_pps": 52.0,
+        "avg_send_pps": 310.2,
+        "target_pps_final": 50.0,
+        "initial_pps": 1000.0,
+        "slowdown_ratio": 0.948,
+        "thread_errors": 0,
+        "marks": 1184,
+        "drops": 0,
+        "qmax": 856,
+        "qlen_end": 237,
+        "drained": false,
+        "unsent": 238,
+        "drain_outcome": "timeout",
+        "abandoned": 1
+      },
+      "verdict": {
+        "level": "error",
+        "title": "收尾超时未排空：238 包未发，本轮结果不完整",
+        "lines": [
+          "出口标记 CE：1184 个；队列尾丢：0 个；接收端实收 CE：946 个。",
+          "回告：接收端发出 1003，发端实收 1003（其中 CE 回告 946），被屏蔽 0。",
+          "发端速率：初值 1000 pps → 末段约 52 pps（变化 94.8%），累计降速 7 次。",
+          "收尾核对：排空限时 5s 到期仍有 238 包未发出（队列剩余 237 + 已出队中止 1），出口已停止转发；队满尾丢 0 个仍照常统计。转发后的在途接收窗口 1s 已计入本轮。",
+          "出口在 5 秒排空限时内未能把积压（含已出队待发包）全部发出，已按要求停止转发并单列未发包数；在积压未排完的情况下，发送阶段观察到的标记/降速不能作为完整验证结论，超时不得判为验证通过。请提高出口带宽、降低发送速率、加大排空余量或缩短时长后重跑。"
+        ]
+      },
+      "drain": {
+        "phase": "done",
+        "outcome": "timeout",
+        "drained": false,
+        "limit_s": 5.0,
+        "grace_s": 1.0,
+        "forward_elapsed_s": 5.02,
+        "remaining_s": 0.0,
+        "grace_remaining_s": 0.0,
+        "queued": 237,
+        "pending": 0,
+        "abandoned": 1,
+        "unsent_packets": 238,
+        "halted": true
       },
       "passed": true
     }
@@ -217,25 +368,25 @@
       "scenario": "A-open",
       "check": "出口产生 CE 标记",
       "pass": true,
-      "detail": "marks=286（期望 ≥20）"
+      "detail": "marks=294（期望 ≥20）"
     },
     {
       "scenario": "A-open",
       "check": "标记到达接收端(recv_ce)",
       "pass": true,
-      "detail": "recv_ce=286（期望 ≥20）"
+      "detail": "recv_ce=294（期望 ≥20）"
     },
     {
       "scenario": "A-open",
       "check": "回告畅通(发端实收)",
       "pass": true,
-      "detail": "fb_received=418（期望 ≥100）"
+      "detail": "fb_received=431（期望 ≥100）"
     },
     {
       "scenario": "A-open",
       "check": "CE 回告到达发端",
       "pass": true,
-      "detail": "fb_ce=286（期望 ≥10）"
+      "detail": "fb_ce=294（期望 ≥10）"
     },
     {
       "scenario": "A-open",
@@ -247,7 +398,7 @@
       "scenario": "A-open",
       "check": "末段速率明显低于初值(≥15%)",
       "pass": true,
-      "detail": "slowdown=0.933, tail=20.0, initial=300.0"
+      "detail": "slowdown=0.927, tail=22.0, initial=300.0"
     },
     {
       "scenario": "A-open",
@@ -268,6 +419,18 @@
       "detail": "status=done"
     },
     {
+      "scenario": "A-open",
+      "check": "收尾干净排空",
+      "pass": true,
+      "detail": "drained=True unsent=0 qlen_end=0 outcome=drained"
+    },
+    {
+      "scenario": "A-open",
+      "check": "收尾账目闭合(无出队漏发)",
+      "pass": true,
+      "detail": "arrivals-dropped-forwarded-qlen-abandoned=0（必须为 0）"
+    },
+    {
       "scenario": "B-blocked",
       "check": "屏蔽后发端 0 回告",
       "pass": true,
@@ -277,7 +440,7 @@
       "scenario": "B-blocked",
       "check": "接收端确有回告尝试被闸门丢弃",
       "pass": true,
-      "detail": "fb_blocked=1053（期望 ≥100）"
+      "detail": "fb_blocked=1046（期望 ≥100）"
     },
     {
       "scenario": "B-blocked",
@@ -295,7 +458,7 @@
       "scenario": "B-blocked",
       "check": "全程实际平均速率维持初值 ≥85%",
       "pass": true,
-      "detail": "avg_send_pps=298.6 vs initial=300.0"
+      "detail": "avg_send_pps=296.9 vs initial=300.0"
     },
     {
       "scenario": "B-blocked",
@@ -307,19 +470,19 @@
       "scenario": "B-blocked",
       "check": "出口仍在打标",
       "pass": true,
-      "detail": "marks=1019"
+      "detail": "marks=1012"
     },
     {
       "scenario": "B-blocked",
       "check": "持续拥塞导致大量丢包",
       "pass": true,
-      "detail": "drops=1336（期望 ≥100）"
+      "detail": "drops=1329（期望 ≥100）"
     },
     {
       "scenario": "B-blocked",
       "check": "接收端仍读到 CE（标记本身不受回告影响）",
       "pass": true,
-      "detail": "recv_ce=1019"
+      "detail": "recv_ce=1012"
     },
     {
       "scenario": "B-blocked",
@@ -332,6 +495,18 @@
       "check": "status-done",
       "pass": true,
       "detail": "status=done"
+    },
+    {
+      "scenario": "B-blocked",
+      "check": "收尾干净排空",
+      "pass": true,
+      "detail": "drained=True unsent=0 qlen_end=0 outcome=drained"
+    },
+    {
+      "scenario": "B-blocked",
+      "check": "收尾账目闭合(无出队漏发)",
+      "pass": true,
+      "detail": "arrivals-dropped-forwarded-qlen-abandoned=0（必须为 0）"
     },
     {
       "scenario": "C-no-ecn",
@@ -349,19 +524,19 @@
       "scenario": "C-no-ecn",
       "check": "非 ECT 拥塞仍尾丢",
       "pass": true,
-      "detail": "drops=847（期望 ≥50）"
+      "detail": "drops=943（期望 ≥50）"
     },
     {
       "scenario": "C-no-ecn",
       "check": "未标记报文仍正常回告",
       "pass": true,
-      "detail": "fb_received=731"
+      "detail": "fb_received=794"
     },
     {
       "scenario": "C-no-ecn",
       "check": "TOS 分布中 CE 桶为 0",
       "pass": true,
-      "detail": "tos_dist={0: 731, 1: 0, 2: 0, 3: 0}"
+      "detail": "tos_dist={0: 794, 1: 0, 2: 0, 3: 0}"
     },
     {
       "scenario": "C-no-ecn",
@@ -374,6 +549,18 @@
       "check": "status-done",
       "pass": true,
       "detail": "status=done"
+    },
+    {
+      "scenario": "C-no-ecn",
+      "check": "收尾干净排空",
+      "pass": true,
+      "detail": "drained=True unsent=0 qlen_end=0 outcome=drained"
+    },
+    {
+      "scenario": "C-no-ecn",
+      "check": "收尾账目闭合(无出队漏发)",
+      "pass": true,
+      "detail": "arrivals-dropped-forwarded-qlen-abandoned=0（必须为 0）"
     },
     {
       "scenario": "D-light",
@@ -391,13 +578,13 @@
       "scenario": "D-light",
       "check": "报文大部分到达接收端",
       "pass": true,
-      "detail": "recv=200"
+      "detail": "recv=187"
     },
     {
       "scenario": "D-light",
       "check": "回告正常",
       "pass": true,
-      "detail": "fb_received=200"
+      "detail": "fb_received=187"
     },
     {
       "scenario": "D-light",
@@ -410,6 +597,66 @@
       "check": "status-done",
       "pass": true,
       "detail": "status=done"
+    },
+    {
+      "scenario": "D-light",
+      "check": "收尾干净排空",
+      "pass": true,
+      "detail": "drained=True unsent=0 qlen_end=0 outcome=drained"
+    },
+    {
+      "scenario": "D-light",
+      "check": "收尾账目闭合(无出队漏发)",
+      "pass": true,
+      "detail": "arrivals-dropped-forwarded-qlen-abandoned=0（必须为 0）"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "发送阶段确实产生过大量 CE（证明不是负载本身无标记）",
+      "pass": true,
+      "detail": "marks=1184（期望 ≥200）"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "发送阶段发端确实降速（旧逻辑会据此误判通过）",
+      "pass": true,
+      "detail": "reductions=7, slowdown=0.948"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "最终仍有队列积压（超时前提成立）",
+      "pass": true,
+      "detail": "qlen_end=237, unsent=238"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "落盘/结果带 5s 排空限时参数",
+      "pass": true,
+      "detail": "drain_limit_s=5.0, grace=1.0"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "no-thread-errors",
+      "pass": true,
+      "detail": "thread_errors=0, run.errors=[]"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "status-done",
+      "pass": true,
+      "detail": "status=done"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "收尾超时且单列未发包",
+      "pass": true,
+      "detail": "drained=False outcome=timeout unsent=238 bookkeeping_gap=0（期望 unsent≥50 且账目闭合）"
+    },
+    {
+      "scenario": "E-drain-timeout",
+      "check": "超时结论不得为验证通过",
+      "pass": true,
+      "detail": "verdict level=error, title=收尾超时未排空：238 包未发，本轮结果不完整"
     }
   ]
 }

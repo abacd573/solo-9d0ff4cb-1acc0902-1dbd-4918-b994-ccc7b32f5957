@@ -1,8 +1,92 @@
 # 交付报告：Flask UDP ECN 出口试跑页
 
-- 日期：2026-12-04
-- 交付目录：`/workspace`（git 仓库 `main` 分支，初始提交 `5954fd3` 之后的全部新增/修改均在工作区，未代为提交）
-- 自测报告原件：`reports/selftest-result.json`（33/33 断言）、`reports/full-selftest-run.txt`（一键全流程日志）、`reports/http-live-check-console.txt`（真实 HTTP 对照 + 闸门切换日志）
+- 日期：2026-12-04（同日第二轮：试跑收尾缺陷修复，见 **第 0 节**）
+- 交付目录：`/workspace`（git 仓库 `main` 分支，初始提交 `410acb6` 平台归档；全部改动在工作区，未代为提交）
+- 自测报告原件（第二轮已重新生成）：`reports/selftest-result.json`（**49/49 断言、5/5 场景**，含新增 E 收尾超时场景）、`reports/full-selftest-run.txt`（一键全流程：15 单测 + 49 断言 + HTTP 冒烟）、`reports/drain-finalize-result.json` + `drain-finalize-check.txt`（收尾专项 27/27）、`reports/http-drain-check-console.txt`（真实 HTTP 收尾三场景）、`reports/http-live-check-console.txt`（原 A/B + 闸门回归，已用新代码重跑）、`reports/jsdom-drain-ui-smoke.txt`（真实 app.js 五状态 DOM 冒烟）
+
+---
+
+## 0. 第二轮修复：试跑收尾（停止 / 时长结束）漏发与“积压未排完却报通过”
+
+### 0.1 缺陷复现（修复前代码，本机真实运行）
+
+用两组强制积压参数直接跑旧 `TestRunner`，稳定复现题目描述的两个症状：
+
+| 复现脚本（临时，未入库） | 参数要点 | 修复前实测 |
+| --- | --- | --- |
+| 大积压闭环成功组 | 1000pps×1000B、4s、1Mbps、队列 5000、标记线 50、回告畅通 | 发送阶段 7 次降速、降幅 94.8%、1061 CE 到达；结束时 **队列仍剩 125 包**，账目缺口 `arrivals-dropped-forwarded-qlen = 1`（1 个已出队包被 shutdown 杀死）；结论却是 **`level=ok「验证通过」`** |
+| 极窄出口组 | 300pps×1000B、2.5s、**0.05Mbps**、队列 2000 | 5s 排空等待走完后 **qlen=702**，账目缺口 **1**（节拍中的最后一包未发），总墙钟 8.06s |
+
+根因有四处：
+
+1. **排空判据只看队列长度**：旧 `_drain_queue` 用 `q.qlen()==0` 判定排空，但包一旦被出口 worker `pop()` 出队、正在按带宽节拍等待发送，就已不在队列里；旧代码用固定 `sleep(0.15)` 猜“最后一个包落地”，在 0.05Mbps + 9000B 包时节拍长达 ~1.44s，猜测失效。
+2. **shutdown 会杀掉已出队待发的包**：监督线程固定 `sleep(0.35)` 后 `run.shutdown.set()`；worker 的节拍等待被 `shutdown.wait` 唤醒后直接 `break`，**不再 sendto**。该包既不在队列、也未计 forwarded/dropped，于是账目凭空少 1（两次复现均观测到 gap=1）。
+3. **5s 等待没有结局与未发计数，结论不看排空**：旧 `_drain_queue(max_wait=5.0)` 到期只是返回；`_build_verdict` 只检查标记/回告/降速，积压没排完仍可输出“验证通过”。固定 0.35s 也不是显式的“在途报文+回告接收窗口”。
+4. **收尾对页面不可见、下一轮锁有缺口感**：后端从未把状态置为 `stopping`（前端早有“收尾排空中…”映射但拿不到），没有收尾进度字段；停止/时长结束后到终态之间页面只能看到 `running`。
+
+### 0.2 修复内容（按文件）
+
+**`app/runner.py`（核心）**
+
+- 新增 `DrainState` 收尾状态机（线程安全）：阶段 `idle → forwarding → receiving → done`，结局 `drained | timeout | aborted`；维护出口 worker 的 `pending`（已出队待发）仪表与 `abandoned`（出队后未发出）计数、`halt` 停止事件；`snapshot()` 输出阶段、5s/1s 常量、`remaining_s`/`grace_remaining_s` 倒计时、`queued/pending/abandoned/unsent_packets/halted`，全部可 JSON 序列化进 API 与落盘。
+- `Run` 增加 `drain: DrainState` 与 `ingress_settled` 事件。新增常量 `DRAIN_LIMIT_S=5.0`、`RECEIVE_GRACE_S=1.0`、轮询/稳定确认参数。
+- 监督线程把“时长到点”和“网页停止”合并为同一条收尾路径：`tx_stop.set()` → **join 发端线程**（保证不再有新包进入 :9101）→ `_drain_forwarding()` → **1s 在途接收窗口** → `shutdown` + join → `_finalize` → 置终态。`request_stop()` 立即把状态置为 `stopping`，前端即刻看到收尾、`start()` 守卫立即拒绝新一轮。
+- `_drain_forwarding()`：每 0.05s 观测 `qlen + drain.pending`；排空判据为 **队列空 且 已出队待发为 0 且 出口入口已静默一个接收超时（`ingress_settled`，确保停发后到达 :9101 的包全部准入）并稳定 0.1s**。5s 到期仍不满足则置 `outcome=timeout`、`drain.halt.set()` 停止转发并记录告警；到期瞬间恰好发完则按排空处理。
+- 出口转发 worker 重写：每个包 `pop` 后立即 `pending_enter()`，节拍走完且 `sendmsg`+`note_forwarded` 成功才 `pending_done_sent()`；节拍中见到 `drain.halt`/`shutdown` 或发送异常则 `pending_abandoned()`（销待发仪表、计入未发）并退出。**已出队的包不再可能被静默吞掉。**
+- 出口入口线程在 `tx_stop` 后遇到接收超时置 `ingress_settled`，每次取到报文清除该标志。
+- `_finalize()` 在所有线程 join 后算权威未发数 `unsent = queue.remaining + drain.abandoned`（两类互不重叠），写入 `final.drain / final.drained / final.unsent_packets / drain_limit_s / receive_grace_s`，`summary` 追加收尾短语；落盘 JSON 与历史摘要自动携带。
+- `_build_verdict()` 增加**排空硬闸门**：`drained=false` 时一律返回错误级标题「收尾超时未排空：N 包未发，本轮结果不完整」，并附原因与重跑建议，**早于且覆盖** ECN 开/关、回告中断等所有分支——超时不可能再出现“验证通过”。每条结论的 `lines` 都新增一行“收尾核对”（排空用时/限时/接收窗口，或超时未发构成）。
+
+**前端 `app/templates/index.html` + `app/static/app.js` + `app/static/styles.css`**
+
+- 控制卡新增「收尾状态」面板 `#drainPanel`：进行中显示阶段标题、5s 倒计时徽章、收尾进度条、`队列待发 / 已出队待发 / 累计转发`（转发阶段）或 1s 接收窗口倒计时与实收/回告（接收阶段）；结束后显示绿色「✅ 已排空」或红色「⏱ 未发 N 包」；异常/aborted 另有错误态。
+- 历史表新增「收尾排空」列（表头 + 行 + 空态 colspan 11→12），逐轮渲染 `✅ 已排空` / `⏱ 未发 N` / `异常` 徽章；状态映射补 `stopping=收尾排空中…` 与琥珀色脉冲胶囊样式；`startRun()` 立即同时禁用“开始/同负载重跑”。
+- 说明区与参数提示写明 5s 排空限时、已出队待发计入、超时不判通过、1s 接收窗口与新核对脚本。
+
+**样例与测试/脚本**
+
+- `samples/profiles.json` 新增第 5 个样例 `drain_timeout`（1000pps×1000B/4s/1Mbps/q5000/m50），网页可一键复现超时红结论。
+- `tests/test_drain.py`（新增 4 个测试）：`DrainState` 仪表/快照纯逻辑；轻载真实运行干净排空且落盘 `drained=true`；极窄出口 + 缩短限时的真实积压运行断言 `timeout`、`unsent≥50`、恒等闭合、verdict 非 ok、落盘同步；停止路径断言收尾中 `start()` 抛错、终态 `stopped`、之后新一轮成功排空。
+- `scripts/selftest.py`：每个 A–D 场景新增「收尾干净排空」「账目闭合（含 abandoned）」两条断言；新增 **E-drain-timeout** 场景（沿用真实 5s 限时，断言超时标记、unsent≥50、账目闭合、结论非通过、限时常量为 5/1、发送阶段确有强闭环）。断言总数 33 → **49**。
+- `scripts/drain_check.py`（新增，27 条断言）：runner 级三用例——网页式 `request_stop()` 正常排空 + 收尾中重启被拒 + 进度快照观测；真实 5s 超时（倒计时采样、未发构成、恒等式、verdict、落盘 JSON、历史）；超时后开轻载新一轮成功。
+- `scripts/http_drain_check.py`（新增）：对运行中的 Flask 走真实 TCP HTTP 验证同一契约（停止/409/进度轮询/超时/下一轮 201）。
+- `scripts/http_smoke.py` 增加收尾排空与账目 gap 断言、样例数 4→5；`scripts/run_selftest.sh` 文案更新。
+- 部署文件 `Dockerfile` / `docker-compose.yml` **未改动**（新脚本在已 COPY 的 `scripts/`、新测试在 `tests/`，无新依赖，仍 `docker compose up --build` / `docker compose run --rm selftest` 沿用）。
+
+### 0.3 第二轮实测结果（本机真实执行）
+
+环境：Linux 6.8.0-147-generic 沙箱（容器内，uid 1001），Python 3.11.2；系统无 pip/Flask，已用 pip wheel 引导把 `Flask==3.1.3` 及依赖装到 `/tmp/pylibs`（仅验证用，仓库 `requirements.txt` 不变）；**沙箱无 docker CLI / docker.sock / 任何容器运行时，Compose 仍未实际构建**（见 0.4）。
+
+1. **修复前后对照（同一超时参数族）**：修复前 `repro_pass` 组输出 `verdict=ok 验证通过` + qlen=125 + gap=1；修复后同参数多次运行均为 `level=error「收尾超时未排空：N 包未发」`，且 `arrivals-dropped-forwarded == unsent` 精确闭合（本轮各入口实测 N=162/163/165/167/238/69，随调度波动，均 ≥ 断言余量）。
+2. **单元测试 15/15 OK**（原 11 + 新 4）：`python3 -m unittest discover -s tests`，日志 `reports/full-selftest-run.txt` 第 1 段。
+3. **一键全流程 `PYTHONPATH=/tmp/pylibs bash scripts/run_selftest.sh` 退出码 0**：单测 15 OK；无头自测 **49/49 断言、5/5 场景**（`reports/selftest-result.json`，09:40 重新生成）；Flask test_client 冒烟 11 项全过（含新增 `收尾排空核对 outcome=drained gap=0`、`GET /api/profiles 加载 5 个样例`）。五场景最终一轮数字：
+
+   | 场景 | 耗时 | 标记 | 尾丢 | 实收/CE | 回告实收 | 降速/降幅 | 收尾 |
+   | --- | --- | --- | --- | --- | --- | --- | --- |
+   | A 畅通 | 9.5s | 294 | 21 | 431 / 294 | 431（CE 294） | 6 次 / 92.7% | **drained，unsent=0，gap=0**，结论仍为“验证通过” |
+   | B 屏蔽 | 10.4s | 1012 | 1329 | 1046 / 1012 | 0（闸门丢 1046） | 0 / 0.1% | **drained，unsent=0** |
+   | C 关 ECN | 8.1s | 0 | 943 | 794 / 0 | 794 | 0 | **drained，unsent=0** |
+   | D 轻载 | 6.8s | 0 | 0 | 187 / 0 | 187 | 0 | **drained，sent=recv=187，gap=0** |
+   | **E 收尾超时** | 10.7s | 1184 | 0 | 1003 / 1003 中 CE 强闭环 | 1003 | **7 次 / 94.8%** | **timeout，unsent=238（qlen 237+abandoned 1），账目闭合，verdict=error** |
+
+   E 正是“发送阶段完整成功、旧逻辑必报通过”的反例：新闸门在同一轮把结论翻为错误并标明未排空。A–D 全部 `outcome=drained`、`abandoned=0`、恒等缺口 0，证明正常收尾没有回归、最后一包不再漏发。
+4. **收尾专项 `scripts/drain_check.py`：27/27 通过、3/3 用例**（`reports/drain-finalize-result.json`、`drain-finalize-check.txt`）：
+   - 停止用例：qlen=55 时 `request_stop()` 立即返回 `stopping`；收尾中 `runner.start()` 被拒（“已有试跑正在进行…”）；轮询捕获 `idle/forwarding/receiving/done` 四阶段（stopping 快照 18 次、receiving 12 次）；终态 `stopped`、`drained=true`、unsent=0、`arrivals=dropped+forwarded=91`、`recv=forwarded=91`、排空转发用时 0.60s。
+   - 超时用例（真实 5s）：50 个 forwarding 采样记录倒计时 `remaining 0.09→5.0`、排队峰值观测 762；结局 `timeout`，**unsent=162 = 队列剩余 161 + 出队中止 1**，恒等式 `arrivals-dropped-forwarded=162`；verdict `error`；`reports/runs-drain-check/<run_id>.json`（核对后运行目录已按 .gitignore 清理）中 `final.drain.drained=false`、verdict=error；历史摘要带 drain 标记。
+   - 下一轮：超时轮结束后轻载轮 201 启动、`done` 且 `drained=true`、gap=0。
+5. **真实 HTTP（启动 `python -m app.server`，TCP 回环 + urllib 轮询）**：
+   - `scripts/http_drain_check.py` 全过（`reports/http-drain-check-console.txt`）：HTTP 停止后立即 `stopping`、收尾中 `POST /api/runs` → **409**；轮询捕获 forwarding 4 / receiving 8 / stopping 12 次；停止轮 `drained`、gap=0；超时轮倒计时 32 个采样 `0.13→4.88s`、收尾中重启 409、最终 **unsent=167（166+1）**、`1244-0-1077=167` 精确闭合、verdict error、`GET /api/runs/<id>` 带 drain；下一轮轻载 201 排空。
+   - `scripts/http_live_check.py` 用新代码重跑回归（`reports/http-live-check-console.txt`）：A 畅通仍得“验证通过”（297 标记/21 丢/390 回告/6 降速，摘要含“收尾已排空（0.30s+1s）”）；B 屏蔽对照正确（0 回告/0 降速/930 尾丢，排空）；运行中闸门切换计数冻结（72→72、丢弃 120→358）与恢复（→254）仍成立。
+6. **前端真实代码 DOM 冒烟**：用 jsdom 24 加载**正在运行的服务返回的真实页面**并内联执行仓库里的真实 `app.js`，以按状态构造的 API 载荷驱动，5 个状态（空闲 / forwarding 倒计时 / receiving 窗口 / 最终超时 / 最终排空）全部断言通过、页面零 JS 错误；历史表第 6 列正确渲染 `⏱ 未发 167` 与 `✅ 已排空`（记录 `reports/jsdom-drain-ui-smoke.txt`；harness 装在 `/tmp/jsdom-test`，未作为项目依赖）。另：`node --check app.js` 通过；app.js 引用的 24 个元素 ID 在模板中全部存在；全部 Python 模块 `py_compile` 通过；`profiles.json`/两份 JSON 报告可解析；`docker-compose.yml` YAML 解析含两个服务、Dockerfile 全部 COPY 源存在。
+
+### 0.4 本轮未完成项与如实说明
+
+1. **仍未实际 `docker compose build/up`**：本沙箱没有 docker/podman/nerdctl/crictl，也没有 `/var/run/docker.sock`（当前本身运行在容器内但无套接字）。Compose/Dockerfile 本轮未改，仅做 YAML/COPY 源/语法静态核对；在有 Docker 的机器上应执行 `docker compose up --build` 走一遍页面（重点看新收尾面板）与 `docker compose run --rm selftest`（容器内 15 单测 + 49 断言 + HTTP 冒烟）。
+2. **未做真实浏览器自动化/截图**（环境无 Chromium）；UI 正确性由 `node --check`、元素 ID 一致性、jsdom 对真实 app.js 的五状态渲染冒烟、以及真实 HTTP API 契约核对间接保证。
+3. 5s 排空限时与 1s 接收窗口是 `app/runner.py` 中的产品常量（题目要求的固定值），未暴露为网页参数；单元测试通过改写 `DrainState` 实例限时做快速覆盖，`drain_check.py` 与 selftest E 始终走真实 5s。
+4. 超时样例的未发包数随宿主调度在 ~69–238 间波动（断言阈值 ≥50 且账目恒等，余量充足）；若在极慢/高负载机器上跑，E 场景的发送阶段阈值（marks≥200、降速≥3 次、降幅≥0.3）仍有较大余量，但必要时可在 `scripts/selftest.py` 调整。
+5. 第一轮交付说明中的其余局限不变：出口队列是用户态可控模型而非内核 `tc` qdisc；仅单机 loopback；回告屏蔽是应用层闸门；Flask 内置服务器 + 进程内历史，面向可信内网；AIMD 为教学变体。
+6. 未执行 git commit（按约定仅在用户明确要求时提交）。建议提交信息：`fix: make run finalization drain-bounded with 5s timeout, unsent accounting and non-pass verdict`，并附 `Co-Authored-By: Claude Code <noreply@anthropic.com>`。
 
 ---
 

@@ -76,6 +76,24 @@
         "decrease_factor": 0.6,
         "recovery_factor": 1.12
       }
+    },
+    {
+      "id": "drain_timeout",
+      "name": "收尾超时样例 · 大积压排不空",
+      "description": "1000pps×1000B 压 1Mbps 出口、队列容量 5000、标记线 50、时长 4s：发送阶段 ECN 闭环完整（旧逻辑会误报验证通过），但停发时积压约 800+ 包，而 5s 排空限时按 1Mbps 只能转发约 600 包。预期：收尾判定“超时未排空”，停止转发并单列未发包数（约 100–300），结论为错误级、不得判验证通过；网页收尾面板与历史表显示“未发 N 包”。",
+      "params": {
+        "rate_pps": 1000,
+        "packet_size": 1000,
+        "duration_s": 4,
+        "egress_mbps": 1.0,
+        "queue_capacity": 5000,
+        "mark_threshold": 50,
+        "ecn_enabled": true,
+        "block_feedback": false,
+        "control_interval_s": 0.5,
+        "decrease_factor": 0.6,
+        "recovery_factor": 1.12
+      }
     }
   ]
 }

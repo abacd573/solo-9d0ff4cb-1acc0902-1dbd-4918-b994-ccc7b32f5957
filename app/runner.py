@@ -43,6 +43,133 @@ log = logging.getLogger("ecn-runner")
 
 WIRE_OVERHEAD = 28  # 20B IPv4 首部 + 8B UDP 首部，用于出口节拍/带宽统计
 
+# —— 试跑收尾时序（需求固定值，网页/报告/自测共用）——
+DRAIN_LIMIT_S = 5.0      # 发端停发后，出口继续按带宽转发的排空限时；含已出队待发包
+RECEIVE_GRACE_S = 1.0    # 转发结束后留给在途数据报与回告落地的接收窗口
+DRAIN_POLL_S = 0.05      # 排空状态轮询间隔
+DRAIN_STABLE_S = 0.10    # “队列空 + 已出队待发为 0 + 入口已静”需稳定这么久才判定排空
+
+
+class DrainState:
+    """收尾阶段状态机与计数（线程安全，可直接序列化给网页/落盘）。
+
+    阶段流转：``idle → forwarding → receiving → done``；
+    转发阶段结束的结局为 ``drained``（限时内排空）或 ``timeout``（到期仍有包未发，
+    已置 ``halt`` 让出口线程停止转发）。
+
+    未发包数的账目定义（三者互不重叠，闭合恒等式）::
+
+        arrivals = dropped + forwarded + queue_remaining + abandoned
+
+    其中 ``abandoned`` 是“已出队但节拍未走完就被收尾截止中止、从未发出”的包；
+    最终 ``unsent_packets = queue_remaining + abandoned``。
+    """
+
+    def __init__(self, limit_s: float = DRAIN_LIMIT_S,
+                 grace_s: float = RECEIVE_GRACE_S) -> None:
+        self._lock = threading.Lock()
+        self.limit_s = float(limit_s)
+        self.grace_s = float(grace_s)
+        self.phase: str = "idle"          # idle | forwarding | receiving | done
+        self.outcome: Optional[str] = None  # drained | timeout
+        self.started_mono: float = 0.0
+        self.deadline_mono: float = 0.0
+        self.forward_end_mono: float = 0.0
+        self.grace_deadline_mono: float = 0.0
+        self.finished_mono: float = 0.0
+        self.queued: int = 0              # 最近一次观测：仍在队列中的包
+        self.pending: int = 0             # 已出队、正在节拍等待/发送中的包
+        self.abandoned: int = 0           # 已出队但最终未发出的包（超时中止/异常）
+        self.unsent_packets: int = 0      # 收尾结束后的权威未发包数
+        self.halt = threading.Event()      # 排空超时：出口 worker 见到即停止转发
+
+    # ------------------------------------------------------------------
+    # 出口 worker 的“已出队待发”仪表
+    # ------------------------------------------------------------------
+    def pending_enter(self) -> None:
+        with self._lock:
+            self.pending += 1
+
+    def pending_done_sent(self) -> None:
+        """该出队包已成功交给 socket 发送。"""
+        with self._lock:
+            if self.pending > 0:
+                self.pending -= 1
+
+    def pending_abandoned(self) -> None:
+        """该出队包未发出（超时停止/关停/发送异常）：从待发仪表转入未发计数。"""
+        with self._lock:
+            if self.pending > 0:
+                self.pending -= 1
+            self.abandoned += 1
+
+    def pending_value(self) -> int:
+        with self._lock:
+            return self.pending
+
+    def abandoned_value(self) -> int:
+        with self._lock:
+            return self.abandoned
+
+    # ------------------------------------------------------------------
+    # 状态流转（监督线程调用）
+    # ------------------------------------------------------------------
+    def begin_forwarding(self, now: float) -> None:
+        with self._lock:
+            self.phase = "forwarding"
+            self.started_mono = now
+            self.deadline_mono = now + self.limit_s
+
+    def observe(self, queued: int, pending: int) -> None:
+        with self._lock:
+            self.queued = int(queued)
+            self.pending = int(pending)
+
+    def set_outcome(self, outcome: str, now: float) -> None:
+        with self._lock:
+            self.outcome = outcome
+            self.forward_end_mono = now
+
+    def begin_receiving(self, now: float) -> None:
+        with self._lock:
+            self.phase = "receiving"
+            if not self.forward_end_mono:
+                self.forward_end_mono = now
+            self.grace_deadline_mono = now + self.grace_s
+
+    def complete(self, unsent_packets: int, now: float) -> None:
+        with self._lock:
+            self.phase = "done"
+            self.finished_mono = now
+            self.unsent_packets = max(0, int(unsent_packets))
+            # 若监督流程在收尾启动前就异常，outcome 仍为 None；按未排空保守标记
+            if self.outcome is None:
+                self.outcome = "aborted"
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            now = time.monotonic()
+            drained = self.outcome == "drained" and self.unsent_packets == 0
+            return {
+                "phase": self.phase,
+                "outcome": self.outcome,
+                "drained": bool(drained),
+                "limit_s": self.limit_s,
+                "grace_s": self.grace_s,
+                "forward_elapsed_s": round(
+                    max(0.0, (self.forward_end_mono or now) - self.started_mono), 2
+                ) if self.started_mono else 0.0,
+                "remaining_s": round(max(0.0, self.deadline_mono - now), 2)
+                if self.phase == "forwarding" else 0.0,
+                "grace_remaining_s": round(max(0.0, self.grace_deadline_mono - now), 2)
+                if self.phase == "receiving" else 0.0,
+                "queued": self.queued,
+                "pending": self.pending,
+                "abandoned": self.abandoned,
+                "unsent_packets": self.unsent_packets,
+                "halted": self.halt.is_set(),
+            }
+
 
 class Counters:
     """跨线程共享的报文/回告计数（每个方法加锁）。"""
@@ -129,6 +256,10 @@ class Run:
     tx_stop: threading.Event = field(default_factory=threading.Event)
     shutdown: threading.Event = field(default_factory=threading.Event)
     feedback_blocked: threading.Event = field(default_factory=threading.Event)
+    # 出口入口线程在“发端已停且入口 socket 连续一个接收超时无报文”后置位，
+    # 作为“发端停发后到达 :9101 的包已全部准入”的屏障。
+    ingress_settled: threading.Event = field(default_factory=threading.Event)
+    drain: DrainState = field(default_factory=DrainState)
     threads: list[threading.Thread] = field(default_factory=list)
 
 
@@ -181,6 +312,10 @@ class TestRunner:
             if run is None:
                 raise RuntimeError("当前没有试跑")
             run.user_stop.set()
+            # 立即进入“收尾中”：前端马上显示收尾进度，且 start() 守卫在结果
+            # 落定（status 转为 done/stopped）前始终拒绝新一轮。
+            if run.status in ("starting", "running"):
+                run.status = "stopping"
             return self.public_status(run)
 
     def set_feedback_blocked(self, blocked: bool) -> dict:
@@ -245,6 +380,7 @@ class TestRunner:
             "feedback_blocked": run.feedback_blocked.is_set(),
             "counters": run.counters.snapshot(),
             "queue": run.queue.snapshot() if run.queue is not None else None,
+            "drain": run.drain.snapshot(),
             "latest": run.latest,
             "timeline": run.timeline[-600:],
             "final": run.final,
@@ -314,7 +450,8 @@ class TestRunner:
     def _supervise(self, run: Run) -> None:
         try:
             run.t0_monotonic = time.monotonic()
-            run.status = "running"
+            if not run.user_stop.is_set():
+                run.status = "running"
             self._start_workers(run)
 
             duration = float(run.params["duration_s"])
@@ -326,11 +463,18 @@ class TestRunner:
                 if run.user_stop.wait(timeout=min(0.2, remaining)):
                     break
 
-            # 1) 停止发端；2) 排空出口队列；3) 等在途回告；4) 关停线程
+            # —— 收尾阶段（时长结束与网页停止走同一条路径）——
+            # 1) 通知发端停发，并等发端线程真正退出（它在 tx_stop 后至多再发当前这一包）；
+            # 2) 出口仍按设定带宽转发，排空限时 5s（已出队待发包计入），超时则停止转发
+            #    并单列未发包数；
+            # 3) 转发结束后留 1s 在途接收窗口，让最后一批报文与回告落地并计入本轮；
+            # 4) 关停工作线程，生成结论与落盘报告。
             run.tx_stop.set()
             run.tx_end_monotonic = time.monotonic()
-            self._drain_queue(run, max_wait=5.0)
-            time.sleep(0.35)
+            run.status = "stopping"
+            self._join_named_thread(run, "sender", timeout=2.0)
+            self._run_drain_and_receive(run)
+
             run.shutdown.set()
 
             for thread in list(run.threads):
@@ -352,19 +496,89 @@ class TestRunner:
             except Exception:
                 log.exception("finalize failed")
 
-    def _drain_queue(self, run: Run, max_wait: float) -> None:
+    def _join_named_thread(self, run: Run, name: str, timeout: float) -> None:
+        for thread in list(run.threads):
+            if thread.name == name and thread is not threading.current_thread():
+                thread.join(timeout=timeout)
+                if thread.is_alive():
+                    log.warning("run %s thread %s did not exit within %.1fs",
+                                run.run_id, name, timeout)
+                return
+
+    def _run_drain_and_receive(self, run: Run) -> None:
+        """排空转发（限时 5s）+ 在途报文/回告接收窗口（1s）。"""
+        drain = run.drain
         q = run.queue
-        deadline = time.monotonic() + max_wait
-        while time.monotonic() < deadline:
-            if q is None or q.qlen() == 0:
-                time.sleep(0.15)  # 等正在节拍发送中的最后一个包落地
-                if q is None or q.qlen() == 0:
-                    return
-            time.sleep(0.05)
+        drain.begin_forwarding(time.monotonic())
+        outcome = self._drain_forwarding(run, drain, q)
+        log.info(
+            "run %s egress drain outcome=%s forward_elapsed=%.2fs queued=%s pending=%s abandoned=%s",
+            run.run_id, outcome, drain.snapshot()["forward_elapsed_s"],
+            drain.queued, drain.pending, drain.abandoned,
+        )
+
+        # 转发已结束（排空或超时停止）：给在途数据报和回告留出接收时间，
+        # 接收端/回告监听/采样线程在此期间继续工作，计数并入本轮。
+        drain.begin_receiving(time.monotonic())
+        grace_deadline = drain.grace_deadline_mono
+        while time.monotonic() < grace_deadline:
+            time.sleep(DRAIN_POLL_S)
+
+    def _drain_forwarding(self, run: Run, drain: DrainState,
+                          q: Optional[EgressQueue]) -> str:
+        """排空出口队列，返回 ``"drained"`` 或 ``"timeout"``。
+
+        排空判据同时满足：队列内无包、出口 worker 没有“已出队待发”的包、
+        出口入口已把发端停发后到达 :9101 的报文全部准入（``ingress_settled``），
+        并稳定 :data:`DRAIN_STABLE_S`。任一条件在 :data:`DRAIN_LIMIT_S` 到期时
+        仍不满足，即判定超时：置 ``drain.halt`` 让出口 worker 停止转发，
+        未发出的包由队列剩余 + worker 中止废弃数构成，稍后在 finalize 入账。
+        """
+        stable_since: Optional[float] = None
+        while True:
+            now = time.monotonic()
+            queued = q.qlen() if q is not None else 0
+            pending = drain.pending_value()
+            drain.observe(queued, pending)
+
+            empty = queued == 0 and pending == 0
+            settled = run.ingress_settled.is_set()
+            if empty and settled:
+                if stable_since is None:
+                    stable_since = now
+                elif now - stable_since >= DRAIN_STABLE_S:
+                    drain.set_outcome("drained", now)
+                    return "drained"
+            else:
+                stable_since = None
+
+            if now >= drain.deadline_mono:
+                if empty:
+                    #  deadline 瞬间全部发完、仅差稳定确认：按排空成功处理
+                    drain.set_outcome("drained", now)
+                    return "drained"
+                drain.set_outcome("timeout", now)
+                drain.halt.set()
+                log.warning(
+                    "run %s drain deadline %.0fs reached with unsent backlog: "
+                    "queued=%d pending=%d abandoned=%d -> stop forwarding",
+                    run.run_id, drain.limit_s, queued, pending, drain.abandoned_value(),
+                )
+                return "timeout"
+
+            time.sleep(DRAIN_POLL_S)
 
     def _finalize(self, run: Run) -> None:
         c = run.counters.snapshot()
         qs = run.queue.snapshot() if run.queue is not None else {}
+
+        # 收尾账目闭合：未发包数 = 仍在队列中的包 + 已出队但被截止中止/发送失败的包。
+        # （线程已 join，worker 仪表不再变化。）
+        drain = run.drain
+        unsent = int(qs.get("remaining", 0)) + int(drain.abandoned_value())
+        drain.complete(unsent, time.monotonic())
+        ds = drain.snapshot()
+
         # 末段速率只取“发端仍在发送”期间的最后 4 个采样（约最后 1s），
         # 排除时长结束/停止后排空阶段的 0 速率采样，避免把“停发”误算成“降速”。
         tail_end_t = (
@@ -389,11 +603,24 @@ class TestRunner:
         avg_pps = c["sent"] / active_dt
         slowdown = (1.0 - tail_pps / run.initial_pps) if run.initial_pps > 0 else 0.0
 
-        verdict = self._build_verdict(run, c, qs, tail_pps, slowdown)
+        verdict = self._build_verdict(run, c, qs, ds, tail_pps, slowdown)
         run.verdict = verdict
+        drain_summary = (
+            f"收尾已排空（转发用时 {ds['forward_elapsed_s']:.2f}s + 接收窗口 "
+            f"{ds['grace_s']:.0f}s，未发 0）"
+            if ds["drained"]
+            else f"收尾超时未排空：{ds['unsent_packets']} 包未发"
+                 f"（队列剩余 {qs.get('remaining', 0)} + 出队中止 {ds['abandoned']}），"
+                 f"已停止转发"
+        )
         run.final = {
             "duration_s": round(run.elapsed_s, 2),
             "stopped_early": run.user_stop.is_set(),
+            "drained": ds["drained"],
+            "unsent_packets": ds["unsent_packets"],
+            "drain_limit_s": ds["limit_s"],
+            "receive_grace_s": ds["grace_s"],
+            "drain": ds,
             "sent": c["sent"],
             "avg_send_pps": round(avg_pps, 1),
             "tail_send_pps": round(tail_pps, 1),
@@ -415,7 +642,7 @@ class TestRunner:
                 f"标记 {qs.get('marked', 0)} / 丢包 {qs.get('dropped', 0)} / "
                 f"回告实收 {c['fb_received']}（CE {c['fb_ce']}）/ "
                 f"末段速率 {tail_pps:.0f}pps（初值 {run.initial_pps:.0f}）/ "
-                f"降速 {c['reductions']} 次"
+                f"降速 {c['reductions']} 次 / {drain_summary}"
             ),
         }
 
@@ -453,7 +680,7 @@ class TestRunner:
     # ------------------------------------------------------------------
     # 结论判定（给页面横幅与自测报告用）
     # ------------------------------------------------------------------
-    def _build_verdict(self, run, c: dict, qs: dict, tail_pps: float,
+    def _build_verdict(self, run, c: dict, qs: dict, ds: dict, tail_pps: float,
                        slowdown: float) -> dict:
         p = run.params
         marks = qs.get("marked", 0)
@@ -472,6 +699,27 @@ class TestRunner:
                 + run.errors[-3:],
             }
 
+        # 收尾是否排空是结论有效性的硬条件：超时未排空时，无论 ECN 闭环在
+        # 发送阶段看起来多完整，都不得给出“验证通过”。
+        drained = bool(ds.get("drained"))
+        unsent = int(ds.get("unsent_packets", 0))
+        if drained:
+            drain_line = (
+                f"收尾核对：发端停发后出口按 {p['egress_mbps']:g} Mbps 继续转发，"
+                f"在 {ds.get('forward_elapsed_s', 0):.2f}s 内排空（限时 "
+                f"{ds.get('limit_s', DRAIN_LIMIT_S):.0f}s，含已出队待发包），"
+                f"随后 {ds.get('grace_s', RECEIVE_GRACE_S):.0f}s 在途接收窗口已计入本轮；"
+                f"未发包 0，账目闭合。"
+            )
+        else:
+            drain_line = (
+                f"收尾核对：排空限时 {ds.get('limit_s', DRAIN_LIMIT_S):.0f}s 到期仍有 "
+                f"{unsent} 包未发出（队列剩余 {qs.get('remaining', 0)} + "
+                f"已出队中止 {ds.get('abandoned', 0)}），出口已停止转发；"
+                f"队满尾丢 {drops} 个仍照常统计。转发后的在途接收窗口 "
+                f"{ds.get('grace_s', RECEIVE_GRACE_S):.0f}s 已计入本轮。"
+            )
+
         lines = [
             f"出口标记 CE：{marks} 个；队列尾丢：{drops} 个；"
             f"接收端实收 CE：{recv_ce} 个。",
@@ -480,7 +728,21 @@ class TestRunner:
             f"发端速率：初值 {run.initial_pps:.0f} pps → "
             f"末段约 {tail_pps:.0f} pps（变化 {slowdown * 100:.1f}%），"
             f"累计降速 {reductions} 次。",
+            drain_line,
         ]
+
+        if not drained:
+            return {
+                "level": "error",
+                "title": f"收尾超时未排空：{unsent} 包未发，本轮结果不完整",
+                "lines": lines
+                + [
+                    "出口在 5 秒排空限时内未能把积压（含已出队待发包）全部发出，"
+                    "已按要求停止转发并单列未发包数；在积压未排完的情况下，"
+                    "发送阶段观察到的标记/降速不能作为完整验证结论，超时不得判为验证通过。"
+                    "请提高出口带宽、降低发送速率、加大排空余量或缩短时长后重跑。"
+                ],
+            }
 
         if not p["ecn_enabled"]:
             return {
@@ -632,9 +894,15 @@ class TestRunner:
                 try:
                     data, _addr, tos = recv_udp_with_tos(sock)
                 except socket.timeout:
+                    # 发端停发后，连续一个接收超时（0.2s 内无任何报文）说明
+                    # 到达 :9101 的最后一批包已被取走，入口屏障满足。
+                    if run.tx_stop.is_set():
+                        run.ingress_settled.set()
                     continue
                 except OSError:
                     break
+                # 又取到报文：此前的“入口已静”结论作废，等下一个静默周期
+                run.ingress_settled.clear()
                 pkt = P.decode_data(data)
                 if pkt is None or pkt["run_id"] != run.wire_run_id:
                     continue
@@ -651,31 +919,58 @@ class TestRunner:
             q.notify_all()
 
     def _egress_worker_loop(self, run: Run, sock: socket.socket) -> None:
-        """出口队列转发：按配置带宽节拍出队，逐包带 TOS（含 CE 改写）发出。"""
+        """出口队列转发：按配置带宽节拍出队，逐包带 TOS（含 CE 改写）发出。
+
+        收尾语义：发端停发后本线程继续转发；每弹出一个包立即计入
+        ``drain.pending``（“已出队待发”，排空限时 5s 把它算在内），
+        只有节拍走完并成功 ``sendmsg`` 后才销账。排空超时置 ``drain.halt``
+        时，正在节拍中的包不再发送，转入 ``drain.abandoned`` 作为未发包单列；
+        绝不能再出现“包已出队却被 shutdown 直接杀掉、账目里凭空消失”。
+        """
         q = run.queue
         assert q is not None
+        drain = run.drain
         bps = float(run.params["egress_mbps"]) * 1_000_000.0
         try:
-            while not run.shutdown.is_set():
+            while not run.shutdown.is_set() and not drain.halt.is_set():
                 item = q.pop(timeout=0.2)
                 if item is None:
                     continue
-                interval = item.wire_bytes * 8.0 / bps
-                deadline = time.perf_counter() + interval
-                while True:
-                    remaining = deadline - time.perf_counter()
-                    if remaining <= 0:
-                        break
-                    if run.shutdown.wait(timeout=min(0.005, remaining)):
-                        break
-                if run.shutdown.is_set():
-                    break
+
+                drain.pending_enter()
+                sent_ok = False
                 try:
-                    # 用该包入队时决策的 TOS（ECT 原样 或 CE）发送真实 UDP
-                    send_udp_with_tos(sock, item.data, item.addr, item.forward_tos)
-                    q.note_forwarded(item)
-                except OSError:
-                    log.exception("egress forward failed")
+                    interval = item.wire_bytes * 8.0 / bps
+                    pace_deadline = time.perf_counter() + interval
+                    cut_short = False
+                    while True:
+                        remaining = pace_deadline - time.perf_counter()
+                        if remaining <= 0:
+                            break
+                        # 5ms 粒度响应收尾截止/全局关停
+                        if drain.halt.wait(timeout=min(0.005, remaining)):
+                            cut_short = True
+                            break
+                        if run.shutdown.is_set():
+                            cut_short = True
+                            break
+
+                    if cut_short or run.shutdown.is_set() or drain.halt.is_set():
+                        # 已出队但未发出：计入未发（超时停止或收尾关停），随后退出
+                        drain.pending_abandoned()
+                        break
+
+                    try:
+                        # 用该包入队时决策的 TOS（ECT 原样 或 CE）发送真实 UDP
+                        send_udp_with_tos(sock, item.data, item.addr, item.forward_tos)
+                        q.note_forwarded(item)
+                        sent_ok = True
+                    except OSError:
+                        log.exception("egress forward failed")
+                        drain.pending_abandoned()
+                finally:
+                    if sent_ok:
+                        drain.pending_done_sent()
         finally:
             sock.close()
 

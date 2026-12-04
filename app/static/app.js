@@ -95,10 +95,12 @@
   function startRun() {
     var params = collectParams();
     $("btnStart").disabled = true;
+    $("btnRerun").disabled = true;
     postJSON("/api/runs", { params: params }).then(function (r) {
       if (!r.ok) {
         alert("启动失败：" + (r.data && r.data.error ? r.data.error : r.status));
         $("btnStart").disabled = false;
+        $("btnRerun").disabled = false;
         return;
       }
       currentRun = r.data;
@@ -107,6 +109,7 @@
     }).catch(function (e) {
       alert("请求失败：" + e);
       $("btnStart").disabled = false;
+      $("btnRerun").disabled = false;
     });
   }
 
@@ -139,7 +142,7 @@
 
     // 状态胶囊与按钮
     var pill = $("statusPill");
-    var statusMap = { idle: ["空闲", "idle"], starting: ["启动中…", "running"], running: ["试跑中", "running"], stopping: ["收尾排空中…", "running"], done: ["已完成", "done"], stopped: ["已停止", "stopped"], error: ["异常", "error"] };
+    var statusMap = { idle: ["空闲", "idle"], starting: ["启动中…", "running"], running: ["试跑中", "running"], stopping: ["收尾排空中…", "stopping"], done: ["已完成", "done"], stopped: ["已停止", "stopped"], error: ["异常", "error"] };
     var key = run ? run.status : "idle";
     var mapped = statusMap[key] || ["未知", "idle"];
     pill.dataset.status = mapped[1];
@@ -175,6 +178,7 @@
       setText("statRecvSub", "从实收报文 IP_TOS 读出");
       setText("statQlenSub", "峰值 – · 降速 0 次 · 屏蔽回告 0");
       renderVerdict(null);
+      renderDrain(null);
       drawChart([]);
       return;
     }
@@ -225,8 +229,151 @@
     if (fbPath) fbPath.classList.toggle("is-blocked", blocked);
 
     renderVerdict(run.verdict);
+    renderDrain(run);
     lastTimeline = run.timeline || [];
     drawChart(lastTimeline, run.params);
+  }
+
+  /* ---------------- 收尾进度面板 ---------------- */
+
+  function setDrainPanel(cls, title, badgeHtml, barPct, detailHtml) {
+    var panel = $("drainPanel");
+    if (!panel) return;
+    panel.className = "drain-panel " + cls;
+    setText("drainTitle", title);
+    var badge = $("drainBadge");
+    if (badge) badge.innerHTML = badgeHtml || "";
+    var bar = $("drainBar");
+    if (bar) bar.style.width = Math.max(0, Math.min(100, barPct || 0)) + "%";
+    var detail = $("drainDetail");
+    if (detail) detail.innerHTML = detailHtml || "";
+  }
+
+  function renderDrain(run) {
+    if (!run) {
+      setDrainPanel(
+        "drain-idle",
+        "收尾状态：尚未开始",
+        "",
+        0,
+        "点“停止”或试跑时长结束后：发端停发 → 出口仍按设定带宽转发，排空限时 5 秒" +
+          "（已出队待发包计入）→ 留 1 秒接收在途报文与回告；结果出来前不能开下一轮。"
+      );
+      return;
+    }
+
+    var d = run.drain || {};
+    var fin = run.final || {};
+    var c = run.counters || {};
+    var q = run.queue || {};
+
+    // 1) 已有最终收尾结论（done/stopped/error 都会带 final.drain）
+    if (fin.drain) {
+      var fd = fin.drain;
+      if (run.status === "error" || fd.outcome === "aborted") {
+        setDrainPanel(
+          "drain-timeout",
+          "试跑异常终止，收尾未正常完成",
+          "<span class='drain-tag drain-tag-bad'>❌ 异常</span>",
+          100,
+          "工作线程或监督流程报错：" + esc(run.error || "详见结论横幅与服务日志") +
+            "。本轮结果不作为验证依据。"
+        );
+        return;
+      }
+      if (fd.drained) {
+        setDrainPanel(
+          "drain-ok",
+          "收尾完成：已排空，本轮账目闭合",
+          "<span class='drain-tag drain-tag-ok'>✅ 已排空</span>",
+          100,
+          "5 秒排空限时内全部转发完毕（转发用时 " + fmt(fd.forward_elapsed_s) +
+            "s，含已出队待发包；队列剩余 0 · 出队中止 0），随后 " +
+            fmt(fd.grace_s) + "s 在途接收窗口已计入：实收 " + fmt(c.recv) +
+            " 包、回告实收 " + fmt(c.fb_received) + "。"
+        );
+      } else {
+        setDrainPanel(
+          "drain-timeout",
+          "收尾超时：未排空，本轮不能判定验证通过",
+          "<span class='drain-tag drain-tag-bad'>⏱ 未发 " + fmt(fin.unsent_packets) + " 包</span>",
+          Math.min(100, (fd.forward_elapsed_s / (fd.limit_s || 5)) * 100),
+          "排空限时 " + fmt(fd.limit_s) + "s 到期仍有包未发，出口已停止转发并单列未发包数：" +
+            "队列剩余 " + fmt(q.remaining != null ? q.remaining : fd.queued) +
+            " · 已出队中止 " + fmt(fd.abandoned) + "（合计 " + fmt(fin.unsent_packets) +
+            "）；队满尾丢 " + fmt(q.dropped) + " 个照旧统计。转发后 " +
+            fmt(fd.grace_s) + "s 接收窗口内实收 " + fmt(c.recv) + " 包、回告 " +
+            fmt(c.fb_received) + " 条。"
+        );
+      }
+      return;
+    }
+
+    // 2) 收尾进行中（status=stopping，或 drain 状态机已启动）
+    if (d.phase === "forwarding") {
+      var pct = d.limit_s > 0 ? (1 - (d.remaining_s || 0) / d.limit_s) * 100 : 0;
+      setDrainPanel(
+        "drain-running",
+        "收尾中①：出口仍按设定带宽排空转发",
+        "<span class='drain-tag drain-tag-run'>限时剩余 " + fmt(d.remaining_s) + "s / " +
+          fmt(d.limit_s) + "s</span>",
+        pct,
+        "发端已停发；已出队待发的包也计入 5 秒排空预算。当前：队列待发 <b>" +
+          fmt(d.queued) + "</b> 包 · 已出队待发 <b>" + fmt(d.pending) +
+          "</b> 包 · 累计已转发 " + fmt(q.forwarded) + "。到期仍有包未发将停止转发并单列未发包数。"
+      );
+      return;
+    }
+
+    if (d.phase === "receiving") {
+      var gpct = d.grace_s > 0 ? (1 - (d.grace_remaining_s || 0) / d.grace_s) * 100 : 100;
+      setDrainPanel(
+        "drain-running drain-receiving",
+        "收尾中②：等待在途报文与回告落地",
+        "<span class='drain-tag drain-tag-run'>接收窗口剩余 " + fmt(d.grace_remaining_s) + "s</span>",
+        gpct,
+        "转发阶段已结束（排空结局：" + (d.outcome === "drained" ? "限时内排空" : "超时停止转发") +
+          "）。正在给在途数据报和回告留出接收时间并计入本轮：当前实收 <b>" + fmt(c.recv) +
+          "</b> 包（CE " + fmt(c.recv_ce) + "）· 发端实收回告 <b>" + fmt(c.fb_received) +
+          "</b> 条。结果生成前不能开下一轮。"
+      );
+      return;
+    }
+
+    if (d.phase === "done") {
+      setDrainPanel(
+        "drain-running",
+        "收尾完成，正在生成结论与落盘报告…",
+        "<span class='drain-tag drain-tag-run'>请稍候</span>",
+        100,
+        "线程关停与结果落盘完成后，开始按钮才会恢复。"
+      );
+      return;
+    }
+
+    // 3) 试跑本身进行中，收尾尚未开始
+    if (run.status === "starting" || run.status === "running") {
+      setDrainPanel(
+        "drain-active",
+        "试跑进行中：结束后自动进入收尾",
+        "<span class='drain-tag drain-tag-run'>" +
+          (run.params && run.params.duration_s ? "时长 " + fmt(run.params.duration_s) + "s" : "") +
+          "</span>",
+        Math.min(100, (run.elapsed_s || 0) / ((run.params && run.params.duration_s) || 1) * 100),
+        "到达试跑时长或点击“■ 停止”后：发端停发，出口按设定带宽排空（限时 5 秒，含已出队待发），" +
+          "再留 1 秒接收在途报文与回告。"
+      );
+      return;
+    }
+
+    // 其它未知状态（如异常但尚无 final）
+    setDrainPanel(
+      "drain-idle",
+      "收尾状态：" + (run.status || "未知"),
+      "",
+      0,
+      "请查看结论横幅或服务日志。"
+    );
   }
 
   function renderVerdict(v) {
@@ -263,7 +410,7 @@
   function renderHistory(rows) {
     var body = $("historyBody");
     if (!rows.length) {
-      body.innerHTML = '<tr><td colspan="11" class="empty-row">暂无记录，点击“开始试跑”生成第一轮结果。</td></tr>';
+      body.innerHTML = '<tr><td colspan="12" class="empty-row">暂无记录，点击“开始试跑”生成第一轮结果。</td></tr>';
       return;
     }
     body.innerHTML = "";
@@ -284,12 +431,28 @@
           ";font-weight:700'>-" + Math.round((f.slowdown_ratio || 0) * 100) + "%</span>"
         : "–";
 
+      var drainCell;
+      if (h.status === "error") {
+        drainCell = "<td><span class='badge error'>异常</span></td>";
+      } else if (f.drain) {
+        if (f.drained) {
+          drainCell = "<td><span class='badge done' title='5s 排空限时内全部转发，1s 在途接收窗口已计入'>✅ 已排空</span></td>";
+        } else {
+          drainCell = "<td><span class='badge error' title='5s 排空超时，" +
+            (f.unsent_packets || 0) + " 包未发，本轮不判验证通过'>⏱ 未发 " +
+            fmt(f.unsent_packets || 0) + "</span></td>";
+        }
+      } else {
+        drainCell = "<td><span class='badge no'>–</span></td>";
+      }
+
       tr.innerHTML =
         "<td style='font-family:var(--mono);white-space:nowrap'>" + esc(timeStr) + "<br><span style='color:var(--text-faint);font-size:11px'>" + esc(h.run_id) + "</span></td>" +
         "<td title='" + esc(load) + "' style='white-space:nowrap'>" + esc(load) + "</td>" +
         "<td><span class='badge " + (p.ecn_enabled ? "no" : "yes") + "'>" + (p.ecn_enabled ? "ECT" : "关") + "</span></td>" +
         "<td><span class='badge " + (p.block_feedback ? "yes" : "no") + "'>" + (p.block_feedback ? "屏蔽" : "畅通") + "</span></td>" +
-        "<td><span class='badge " + esc(h.status) + "'>" + ({ done: "完成", stopped: "停止", error: "异常", running: "进行中" }[h.status] || h.status) + "</span></td>" +
+        "<td><span class='badge " + esc(h.status) + "'>" + ({ done: "完成", stopped: "停止", error: "异常", running: "进行中", stopping: "收尾中" }[h.status] || h.status) + "</span></td>" +
+        drainCell +
         "<td class='num cell-mark'>" + fmt(f.queue ? f.queue.marked : 0) + "</td>" +
         "<td class='num cell-drop'>" + fmt(f.queue ? f.queue.dropped : 0) + "</td>" +
         "<td class='num cell-fb'>" + fmt(f.fb_received || 0) + "</td>" +
